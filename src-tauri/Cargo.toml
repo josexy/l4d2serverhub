@@ -46,7 +46,10 @@ chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 url = "2"
 async-trait = "0.1"
+keyring = { version = "3.6", features = ["windows-native", "apple-native", "sync-secret-service", "crypto-rust", "vendored"] }
+regex = "1"
 reqwest = { version = "0.12", default-features = false, features = [
+    "gzip",
     "http2",
     "json",
     "multipart",

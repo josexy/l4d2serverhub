@@ -77,16 +77,22 @@ In **Settings**, export a JSON backup before moving to another computer or repla
 
 ### Server queries
 
-Public server discovery, search, filtering, sorting, and pagination use the L4D2 server list service at [zhrradiant.com](https://zhrradiant.com). Thanks to its maintainers for providing server data to the community.
+**Third-party API** is the default source. It uses the L4D2 server list at [zhrradiant.com](https://zhrradiant.com) without requiring a key. Thanks to its maintainers for providing server data to the community.
 
-For known server addresses, the configured query method controls server details and favorites/history refresh:
+To connect directly to Steam, select **Settings → Server list source → Steam Web API**, enter your [personal Web API key](https://steamcommunity.com/dev/apikey), select **Test connection**, then save. The key stays in Windows Credential Manager, macOS Keychain, or Linux Secret Service. SQLite and JSON backups exclude it. Enter the key again after restoring on a new computer. Leaving the field blank keeps the existing local key.
+
+- Steam mode skips the third-party service at startup and on errors. Details, favorites, and history always use direct A2S UDP queries. Switching back restores your preferred detail method.
+- The client fetches occupied servers, empty servers without a campaign tag, and two map groups of empty campaign servers. It runs up to four requests at once and splits a group once more if it approaches the result limit. Results are deduplicated by game address, so separate game ports on one IP remain distinct. Coverage depends on Steam and can change during a refresh.
+- Search, filters, sorting, and pagination run locally. The merged list is cached for 60 seconds by default. The next query after expiration fetches a new list. Manual refresh bypasses the cache. Concurrent queries share one refresh. If a group fails or stays capped, the client flags the partial results and caches them for at most 10 seconds. Unrecognized modes appear as Unknown.
+
+In third-party mode, the configured query method controls server details and favorites and history refreshes.
 
 | Query method | Connection | Proxy |
 | --- | --- | --- |
 | A2S UDP | Queries the game server directly | Does not use the HTTP proxy |
 | HTTP | Queries the upstream service | Uses the configured no-proxy, system-proxy, or custom-proxy mode |
 
-Public list availability depends on the upstream service. If direct queries time out, check UDP connectivity and the A2S timeout in Settings; changing the HTTP proxy does not affect UDP traffic.
+Both list sources use the HTTP proxy and timeout in Settings. If direct queries time out, check UDP connectivity and the A2S timeout.
 
 ## Development
 

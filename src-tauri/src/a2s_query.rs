@@ -9,6 +9,7 @@ use chrono::{DateTime, Utc};
 use std::collections::{HashMap, VecDeque};
 use std::io::ErrorKind;
 use std::net::SocketAddr;
+use std::num::NonZeroU16;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::{lookup_host, UdpSocket};
@@ -48,11 +49,12 @@ pub async fn query_server_details(
     address: &str,
     server_id: Option<&str>,
     fallback_name: Option<&str>,
+    query_port: Option<NonZeroU16>,
     timeout: Duration,
 ) -> AppResult<ServerDetails> {
     let parsed = steam_launcher::parse_server_address(address)?;
     let normalized_address = parsed.as_string();
-    let socket_address = resolve_socket_address(&normalized_address).await?;
+    let socket_address = resolve_query_address(&parsed, query_port).await?;
     log::debug!(
         "A2S details query starting: address='{}', timeout={}ms",
         normalized_address,
@@ -76,7 +78,7 @@ pub async fn query_server_details(
     let info = query_info(&socket, timeout).await?;
     let ping_ms = u32::try_from(started_at.elapsed().as_millis()).unwrap_or(u32::MAX);
     let players = query_players(&socket, timeout).await?;
-    let snapshot = snapshot_from_info(
+    let mut snapshot = snapshot_from_info(
         parsed,
         normalized_address,
         server_id,
@@ -84,6 +86,7 @@ pub async fn query_server_details(
         info,
         ping_ms,
     )?;
+    snapshot.query_port = query_port;
 
     log::info!(
         "A2S details query completed: address='{}', players={}, listed_players={}, ping={}ms",
@@ -187,6 +190,7 @@ pub async fn query_saved_server_snapshots(
 
     Ok(SavedServerSnapshotQueryResult {
         page_result: ServerQueryResult {
+            possibly_truncated: false,
             items: page_items,
             page,
             page_size,
@@ -357,7 +361,12 @@ impl SavedSnapshotWorker {
             Err(error) => return Err(Box::new((target, error))),
         };
         let normalized_address = parsed.as_string();
-        let socket_address = match resolve_socket_address(&normalized_address).await {
+        let query_port = target
+            .fallback_snapshot
+            .as_ref()
+            .filter(|s| s.address == normalized_address)
+            .and_then(|s| s.query_port);
+        let socket_address = match resolve_query_address(&parsed, query_port).await {
             Ok(address) => address,
             Err(error) => return Err(Box::new((target, error))),
         };
@@ -517,7 +526,7 @@ impl SavedSnapshotWorker {
             .remove(&address)
             .ok_or_else(|| AppError::Unexpected("A2S pending query disappeared".to_string()))?;
         let ping_ms = u32::try_from(pending.sent_at.elapsed().as_millis()).unwrap_or(u32::MAX);
-        let snapshot = snapshot_from_info(
+        let mut snapshot = snapshot_from_info(
             pending.job.parsed,
             pending.job.normalized_address,
             pending.job.target.server_id.as_deref(),
@@ -525,6 +534,9 @@ impl SavedSnapshotWorker {
             info,
             ping_ms,
         )?;
+        if address.port() != snapshot.port {
+            snapshot.query_port = NonZeroU16::new(address.port());
+        }
         log::debug!(
             "A2S saved snapshot query completed: index={}, address='{}', ping={}ms",
             pending.job.index,
@@ -769,7 +781,15 @@ fn snapshot_from_query_error(
     .map_err(AppError::Unexpected)
 }
 
-async fn resolve_socket_address(address: &str) -> AppResult<std::net::SocketAddr> {
+async fn resolve_query_address(
+    parsed: &crate::models::ServerAddress,
+    query_port: Option<NonZeroU16>,
+) -> AppResult<SocketAddr> {
+    let port = query_port.map_or(parsed.port, NonZeroU16::get);
+    resolve_socket_address(&format!("{}:{port}", parsed.ip)).await
+}
+
+async fn resolve_socket_address(address: &str) -> AppResult<SocketAddr> {
     lookup_host(address)
         .await
         .map_err(|err| AppError::InvalidAddress(format!("{address}: {err}")))?
@@ -1338,6 +1358,7 @@ mod tests {
             "https://1.2.3.4:27015",
             None,
             None,
+            None,
             Duration::from_millis(10),
         )
         .await
@@ -1387,6 +1408,56 @@ mod tests {
         assert_eq!(progress_events[0].completed, 1);
         assert_eq!(progress_events[0].total, 1);
         assert!(progress_events[0].snapshot.last_query_error.is_some());
+    }
+
+    #[tokio::test]
+    async fn details_and_saved_refresh_use_the_query_port_but_keep_the_game_address() {
+        let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let port = NonZeroU16::new(server.local_addr().unwrap().port());
+        let game = "127.0.0.1:27015";
+        let service = tokio::spawn(async move {
+            for (expected, payload) in [
+                (A2S_INFO, sample_info_payload()),
+                (A2S_PLAYER, sample_player_payload()),
+                (A2S_INFO, sample_info_payload()),
+            ] {
+                let mut buffer = [0; MAX_PACKET_SIZE];
+                let (_, peer) = server.recv_from(&mut buffer).await.unwrap();
+                assert_eq!(buffer[4], expected);
+                let mut response = SIMPLE_RESPONSE_HEADER.to_le_bytes().to_vec();
+                response.extend_from_slice(&payload);
+                server.send_to(&response, peer).await.unwrap();
+            }
+        });
+        let timeout = Duration::from_secs(2);
+        let details = query_server_details(game, None, None, port, timeout)
+            .await
+            .unwrap();
+        assert_eq!(details.snapshot.address, game);
+        assert_eq!(details.snapshot.query_port, port);
+        assert_eq!(details.players.len(), 1);
+        let saved = query_saved_server_snapshots(
+            SavedServerSnapshotQueryParams {
+                targets: vec![SavedServerSnapshotQueryTarget {
+                    address: game.into(),
+                    server_id: None,
+                    fallback_name: None,
+                    fallback_snapshot: Some(details.snapshot),
+                }],
+                page: 1,
+                page_size: 1,
+                request_id: None,
+            },
+            timeout,
+            1,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(saved.snapshots[0].last_query_error.is_none());
+        assert_eq!(saved.snapshots[0].address, game);
+        assert_eq!(saved.snapshots[0].query_port, port);
+        service.await.unwrap();
     }
 
     #[tokio::test]

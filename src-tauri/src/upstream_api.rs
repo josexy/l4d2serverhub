@@ -1,3 +1,6 @@
+pub mod steam;
+mod steam_filters;
+
 use crate::errors::{AppError, AppResult};
 use crate::models::{
     format_player_duration, CustomRulePriority, HttpProxyMode, HttpProxySettings,
@@ -70,6 +73,7 @@ pub struct HttpUpstreamServerClient {
 
 #[derive(Default)]
 pub struct UpstreamClientCache {
+    pub steam: steam::SteamListCache,
     cached: tokio::sync::Mutex<Option<CachedUpstreamClient>>,
 }
 
@@ -366,7 +370,7 @@ fn client_builder(
 ) -> AppResult<reqwest::ClientBuilder> {
     http_proxy.validate().map_err(AppError::InvalidSettings)?;
 
-    let builder = reqwest::Client::builder().timeout(timeout);
+    let builder = reqwest::Client::builder().timeout(timeout).no_gzip();
     match http_proxy.mode {
         HttpProxyMode::None => Ok(builder.no_proxy()),
         HttpProxyMode::System => Ok(builder),
@@ -567,6 +571,7 @@ fn map_list_response(
         .collect::<AppResult<Vec<_>>>()?;
 
     Ok(ServerQueryResult {
+        possibly_truncated: false,
         items,
         page: usize::try_from(payload.data.pagination.current_page).map_err(out_of_range_error)?,
         page_size: usize::try_from(payload.data.pagination.page_size)

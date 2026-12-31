@@ -67,6 +67,7 @@ import {
 import { toast } from "@/components/ui/toast";
 import { api, formatCommandError } from "@/lib/api";
 import { useAppPreferences, useI18n } from "@/lib/app-preferences";
+import { usesA2s } from "@/lib/default-settings";
 import { createDefaultFilters } from "@/lib/filters";
 import { getDisplayModeTags, MODE_TAG_CLASS_NAMES } from "@/lib/mode-tags";
 import { openServerDetailWindow } from "@/lib/server-detail-windows";
@@ -803,7 +804,7 @@ export function FavoritesPage({ isActive = true }: FavoritesPageProps) {
 
     try {
       const snapshot =
-        settings.serverDetailsQueryMode === "a2sUdp"
+        usesA2s(settings)
           ? (
               await api.querySavedServerSnapshots({
                 targets: [favoriteSnapshotTarget(favorite)],
@@ -1362,7 +1363,7 @@ export function FavoritesPage({ isActive = true }: FavoritesPageProps) {
         snapshotTargets,
         requestedPage,
         requestedPageSize,
-        settings.serverDetailsQueryMode === "a2sUdp",
+        usesA2s(settings),
         (event) => {
           if (refreshRunIdRef.current === runId) {
             applySnapshotProgress(event.snapshot);

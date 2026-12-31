@@ -3,11 +3,17 @@ export type ThemePreference = "system" | "light" | "dark";
 export type LanguagePreference = "system" | "en" | "zh-CN";
 export type HttpProxyMode = "none" | "system" | "custom";
 export type ServerDetailsQueryMode = "a2sUdp" | "http";
+export type ServerListSource = "thirdParty" | "steam";
 export type ServerDetailsDisplayMode = "sidePanel" | "window";
 export type LogLevel = "error" | "warn" | "info" | "debug" | "trace";
 export type AutoRetryMode = "none" | "remind" | "autoJoin";
 export type CommandErrorKind =
   | "networkTimeout"
+  | "steamKeyMissing"
+  | "steamKeyRejected"
+  | "steamKeyUnavailable"
+  | "steamRateLimited"
+  | "steamUnavailable"
   | "upstreamUnavailable"
   | "invalidAddress"
   | "launchFailed"
@@ -34,6 +40,7 @@ export interface ServerSnapshot {
   address: string;
   ip: string;
   port: number;
+  queryPort?: number;
   name: string;
   map: string;
   modeTags: string[];
@@ -113,6 +120,8 @@ export interface SearchHistoryRecord {
 }
 
 export interface AppSettings {
+  serverListSource: ServerListSource;
+  steamCacheSeconds: number;
   httpTimeoutMs: number;
   a2sTimeoutMs: number;
   serverDetailsQueryMode: ServerDetailsQueryMode;
@@ -170,6 +179,7 @@ export interface ServerQueryParams {
 }
 
 export interface ServerQueryResult {
+  possiblyTruncated?: boolean;
   items: ServerSnapshot[];
   page: number;
   pageSize: number;

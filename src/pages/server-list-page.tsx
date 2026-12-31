@@ -111,6 +111,7 @@ export function ServerListPage({ isActive = true }: ServerListPageProps) {
   const [favoriteDraft, setFavoriteDraft] = useState<FavoriteDraft | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
+  const forceRefresh = useRef(false);
   const [pendingFavoriteAddresses, setPendingFavoriteAddresses] = useState<
     Set<string>
   >(() => new Set());
@@ -135,6 +136,7 @@ export function ServerListPage({ isActive = true }: ServerListPageProps) {
   const total = queryResult?.total ?? 0;
   const totalPages = Math.max(1, Math.ceil(total / Math.max(pageSize, 1)));
   const filtersAreDebouncing = filters !== debouncedFilters;
+  const listEnabled = isActive || settings.serverListSource === "thirdParty";
   const pageSummary = useMemo(() => {
     if (total === 0) {
       return messages.serverList.pageSummaryZero;
@@ -171,7 +173,7 @@ export function ServerListPage({ isActive = true }: ServerListPageProps) {
   ]);
 
   useEffect(() => {
-    if (!browserSettingsLoaded) {
+    if (!browserSettingsLoaded || !isActive) {
       return;
     }
 
@@ -193,6 +195,7 @@ export function ServerListPage({ isActive = true }: ServerListPageProps) {
   }, [
     browserSettingsLoaded,
     currentBrowserSettings,
+    isActive,
     messages.settings.saveFailed,
     saveSettings,
     settings,
@@ -269,7 +272,17 @@ export function ServerListPage({ isActive = true }: ServerListPageProps) {
   }, [messages.serverList.toasts.searchHistoryLoadFailed, settingsLoaded]);
 
   useEffect(() => {
-    if (!settingsLoaded || !browserSettingsLoaded || filtersAreDebouncing) {
+    setPage(1);
+    setQueryResult(null);
+    setSelectedServer(null);
+    setDetailOpen(false);
+    setHasLoadedOnce(false);
+    setError(null);
+    forceRefresh.current = false;
+  }, [settings.serverListSource]);
+
+  useEffect(() => {
+    if (!listEnabled || !settingsLoaded || !browserSettingsLoaded || filtersAreDebouncing) {
       return;
     }
 
@@ -284,10 +297,12 @@ export function ServerListPage({ isActive = true }: ServerListPageProps) {
     const query = async () => {
       setIsRefreshing(true);
       setError(null);
+      const refresh = forceRefresh.current;
+      forceRefresh.current = false;
 
       try {
         const [result, favoritesResult] = await Promise.all([
-          api.queryServers(params),
+          api.queryServers(params, refresh),
           api
             .listFavorites()
             .then((favorites) => ({ favorites, error: null }))
@@ -302,6 +317,9 @@ export function ServerListPage({ isActive = true }: ServerListPageProps) {
         }
 
         setQueryResult(result);
+        if (settings.serverListSource === "steam" && result.page !== page) {
+          setPage(result.page);
+        }
         setSelectedServer((current) => {
           if (!current) {
             return current;
@@ -329,6 +347,7 @@ export function ServerListPage({ isActive = true }: ServerListPageProps) {
         const message = formatCommandError(
           queryError,
           messages.serverList.toasts.queryFailed,
+          settings.serverListSource === "steam" ? messages.settings.steam.errors : undefined,
         );
         setError(message);
         toast.error(message);
@@ -349,11 +368,14 @@ export function ServerListPage({ isActive = true }: ServerListPageProps) {
     debouncedFilters,
     filtersAreDebouncing,
     browserSettingsLoaded,
+    listEnabled,
     messages.serverList.toasts.favoritesMetadataUnavailable,
     messages.serverList.toasts.queryFailed,
+    messages.settings.steam.errors,
     page,
     pageSize,
     refreshKey,
+    settings.serverListSource,
     settingsLoaded,
     sort,
   ]);
@@ -434,6 +456,7 @@ export function ServerListPage({ isActive = true }: ServerListPageProps) {
 
   const handleRefresh = useCallback(() => {
     void recordSearchHistory(filters.query);
+    forceRefresh.current = true;
     setRefreshKey((current) => current + 1);
   }, [filters.query, recordSearchHistory]);
 
@@ -593,6 +616,9 @@ export function ServerListPage({ isActive = true }: ServerListPageProps) {
           <div className="page-meta">{pageSummary}</div>
         </div>
         <div className="page-actions text-xs text-muted-foreground">
+          {queryResult?.possiblyTruncated ? (
+            <span>{messages.serverList.possiblyTruncated}</span>
+          ) : null}
           {queryResult?.refreshedAt ? (
             <p>
               {messages.serverList.refreshedAtLabel(

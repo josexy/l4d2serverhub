@@ -311,6 +311,7 @@ export function ServerDetailContent({
     try {
       const nextDetails = await api.getServerDetails({
         address: requestAddress,
+        queryPort: requestServer.queryPort,
         serverId: requestServer.serverId,
         fallbackName: requestServer.name,
       });

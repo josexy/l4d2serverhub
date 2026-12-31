@@ -252,6 +252,8 @@ where
         &[
             "httpTimeoutMs",
             "a2sTimeoutMs",
+            "serverListSource",
+            "steamCacheSeconds",
             "serverDetailsQueryMode",
             "serverDetailsDisplayMode",
             "theme",

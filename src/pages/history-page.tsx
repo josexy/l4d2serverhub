@@ -39,6 +39,7 @@ import {
 import { toast } from "@/components/ui/toast";
 import { HISTORY_UPDATED_EVENT, api, formatCommandError } from "@/lib/api";
 import { useAppPreferences, useI18n } from "@/lib/app-preferences";
+import { usesA2s } from "@/lib/default-settings";
 import { createDefaultFilters } from "@/lib/filters";
 import {
   createFavoriteDraftFromSnapshot,
@@ -153,6 +154,7 @@ function historyRecordWithSnapshot(
 
 function favoriteDraftFromHistoryRow(row: HistoryServerRow): FavoriteDraft {
   return {
+    snapshot: row.snapshot?.queryPort ? row.snapshot : undefined,
     address: row.address,
     serverId: row.serverId,
     customName: row.name || null,
@@ -838,7 +840,7 @@ export function HistoryPage({ isActive = true }: HistoryPageProps) {
         snapshotTargets,
         requestedPage,
         requestedPageSize,
-        settings.serverDetailsQueryMode === "a2sUdp",
+        usesA2s(settings),
         (event) => {
           if (refreshRunIdRef.current === runId) {
             applySnapshotProgress(event.snapshot);

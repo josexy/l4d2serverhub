@@ -1,10 +1,20 @@
 use serde::Serialize;
 use thiserror::Error;
 
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, Error)]
 pub enum AppError {
     #[error("Network timeout")]
     NetworkTimeout,
+    #[error("Configure a Steam Web API Key in Settings")]
+    SteamKeyMissing,
+    #[error("Steam rejected the Web API Key. Check the key in Settings.")]
+    SteamKeyRejected,
+    #[error("Cannot access the system credential store for the Steam Web API Key")]
+    SteamKeyUnavailable,
+    #[error("Steam rate limit reached. Try again later.")]
+    SteamRateLimited,
+    #[error("Cannot reach the Steam Web API. Check the network and HTTP proxy.")]
+    SteamUnavailable,
     #[error("Upstream nonce expired: {0}")]
     StaleUpstreamNonce(String),
     #[error("Upstream request failed: {0}")]
@@ -31,6 +41,11 @@ impl AppError {
     fn command_kind(&self) -> CommandErrorKind {
         match self {
             AppError::NetworkTimeout => CommandErrorKind::NetworkTimeout,
+            AppError::SteamKeyMissing => CommandErrorKind::SteamKeyMissing,
+            AppError::SteamKeyRejected => CommandErrorKind::SteamKeyRejected,
+            AppError::SteamKeyUnavailable => CommandErrorKind::SteamKeyUnavailable,
+            AppError::SteamRateLimited => CommandErrorKind::SteamRateLimited,
+            AppError::SteamUnavailable => CommandErrorKind::SteamUnavailable,
             AppError::StaleUpstreamNonce(_) => CommandErrorKind::UpstreamUnavailable,
             AppError::UpstreamUnavailable(_) => CommandErrorKind::UpstreamUnavailable,
             AppError::InvalidAddress(_) => CommandErrorKind::InvalidAddress,
@@ -57,6 +72,11 @@ impl AppError {
 #[serde(rename_all = "camelCase")]
 pub enum CommandErrorKind {
     NetworkTimeout,
+    SteamKeyMissing,
+    SteamKeyRejected,
+    SteamKeyUnavailable,
+    SteamRateLimited,
+    SteamUnavailable,
     UpstreamUnavailable,
     InvalidAddress,
     LaunchFailed,

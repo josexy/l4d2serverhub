@@ -244,6 +244,9 @@ pub struct ServerSnapshot {
     pub address: String,
     pub ip: String,
     pub port: u16,
+    /// Only set when the A2S port differs from the game connection port.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub query_port: Option<std::num::NonZeroU16>,
     pub name: String,
     pub map: String,
     pub mode_tags: Vec<String>,
@@ -290,6 +293,8 @@ struct ServerSnapshotUnchecked {
     address: String,
     ip: String,
     port: u16,
+    #[serde(default)]
+    query_port: Option<std::num::NonZeroU16>,
     name: String,
     map: String,
     mode_tags: Vec<String>,
@@ -319,6 +324,7 @@ impl ServerSnapshot {
             address: input.address,
             ip: input.ip,
             port: input.port,
+            query_port: None,
             name: input.name,
             map: input.map,
             mode_tags: input.mode_tags,
@@ -368,7 +374,7 @@ impl TryFrom<ServerSnapshotUnchecked> for ServerSnapshot {
     type Error = String;
 
     fn try_from(value: ServerSnapshotUnchecked) -> Result<Self, Self::Error> {
-        Self::try_new(ServerSnapshotInput {
+        let mut snapshot = Self::try_new(ServerSnapshotInput {
             server_id: value.server_id,
             address: value.address,
             ip: value.ip,
@@ -387,7 +393,9 @@ impl TryFrom<ServerSnapshotUnchecked> for ServerSnapshot {
             vac_secured: value.vac_secured,
             last_seen_at: value.last_seen_at,
             last_query_error: value.last_query_error,
-        })
+        })?;
+        snapshot.query_port = value.query_port;
+        Ok(snapshot)
     }
 }
 
@@ -502,6 +510,10 @@ pub struct SearchHistoryRecord {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
+    #[serde(default)]
+    pub server_list_source: ServerListSource,
+    #[serde(default = "default_steam_cache_seconds")]
+    pub steam_cache_seconds: u64,
     #[serde(default = "default_http_timeout_ms", alias = "queryTimeoutMs")]
     pub http_timeout_ms: u64,
     #[serde(default = "default_a2s_timeout_ms")]
@@ -525,6 +537,8 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            server_list_source: ServerListSource::default(),
+            steam_cache_seconds: default_steam_cache_seconds(),
             http_timeout_ms: default_http_timeout_ms(),
             a2s_timeout_ms: default_a2s_timeout_ms(),
             server_details_query_mode: ServerDetailsQueryMode::default(),
@@ -539,11 +553,31 @@ impl Default for AppSettings {
 }
 
 impl AppSettings {
+    pub fn use_a2s(&self) -> bool {
+        self.server_list_source == ServerListSource::Steam
+            || self.server_details_query_mode == ServerDetailsQueryMode::A2sUdp
+    }
+
     pub fn validate(&self) -> Result<(), String> {
+        if !(1..=3600).contains(&self.steam_cache_seconds) {
+            return Err("Steam cache duration must be between 1 and 3600 seconds".into());
+        }
         validate_timeout("HTTP timeout", self.http_timeout_ms)?;
         validate_timeout("A2S UDP timeout", self.a2s_timeout_ms)?;
         self.http_proxy.validate()
     }
+}
+
+fn default_steam_cache_seconds() -> u64 {
+    60
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ServerListSource {
+    #[default]
+    ThirdParty,
+    Steam,
 }
 
 fn default_http_timeout_ms() -> u64 {
@@ -814,6 +848,8 @@ pub struct ServerQueryResult {
     pub page_size: usize,
     pub total: usize,
     pub refreshed_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub possibly_truncated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -869,6 +905,7 @@ mod tests {
             address: "127.0.0.1:27015".to_string(),
             ip: "127.0.0.1".to_string(),
             port: 27015,
+            query_port: None,
             name: "Test Server".to_string(),
             map: "c1m1_hotel".to_string(),
             mode_tags: vec!["coop".to_string()],

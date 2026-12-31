@@ -2,6 +2,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import type {
   AppSettings,
   BackupPayload,
@@ -101,21 +102,24 @@ export const api = {
     await currentWindow.setFocus();
   },
   getAppVersion: () => getVersion(),
-  queryServers: (params: ServerQueryParams) =>
-    invoke<ServerQueryResult>("query_servers", { params }),
+  queryServers: (params: ServerQueryParams, forceRefresh = false) =>
+    invoke<ServerQueryResult>("query_servers", { params, forceRefresh }),
   getServerDetails: ({
     address,
     serverId = null,
     fallbackName = null,
+    queryPort = null,
   }: {
     address: string;
     serverId?: string | null;
     fallbackName?: string | null;
+    queryPort?: number | null;
   }) =>
     invoke<ServerDetails>("get_server_details", {
       address,
       serverId,
       fallbackName,
+      queryPort,
     }),
   querySavedServerSnapshots: (params: SavedServerSnapshotQueryParams) =>
     invoke<SavedServerSnapshotQueryResult>("query_saved_server_snapshots", {
@@ -136,8 +140,8 @@ export const api = {
       },
     ),
   listFavorites: () => invoke<Favorite[]>("list_favorites"),
-  addFavorite: (input: FavoriteInput) =>
-    invoke<Favorite>("add_favorite", { input }),
+  addFavorite: (input: FavoriteInput, snapshot?: ServerSnapshot | null) =>
+    invoke<Favorite>("add_favorite", { input, snapshot }),
   updateFavorite: (id: string, input: FavoriteInput) =>
     invoke<Favorite>("update_favorite", { id, input }),
   updateFavoriteSnapshot: (id: string, snapshot: ServerSnapshot) =>
@@ -161,8 +165,12 @@ export const api = {
   deleteSearchHistory: (id: string) =>
     invoke<void>("delete_search_history", { id }),
   getSettings: () => invoke<AppSettings>("get_settings"),
-  updateSettings: async (settings: AppSettings) => {
-    const saved = await invoke<AppSettings>("update_settings", { settings });
+  openSteamKeyRegistration: () => openUrl("https://steamcommunity.com/dev/apikey"),
+  hasSteamApiKey: () => invoke<boolean>("has_steam_api_key"),
+  testSteamConnection: (settings: AppSettings, steamApiKey?: string) =>
+    invoke<void>("test_steam_connection", { settings, steamApiKey }),
+  updateSettings: async (settings: AppSettings, steamApiKey?: string) => {
+    const saved = await invoke<AppSettings>("update_settings", { settings, steamApiKey });
     await emit(SETTINGS_UPDATED_EVENT, saved);
     return saved;
   },
@@ -191,6 +199,7 @@ export const api = {
 export function formatCommandError(
   error: unknown,
   fallback = "Unexpected command error.",
+  localized?: Partial<Record<CommandError["kind"], string>>,
 ): string {
   if (error instanceof Error) {
     return error.message;
@@ -206,7 +215,8 @@ export function formatCommandError(
     "message" in error &&
     typeof (error as CommandError).message === "string"
   ) {
-    return (error as CommandError).message;
+    const commandError = error as CommandError;
+    return localized?.[commandError.kind] ?? commandError.message;
   }
 
   return fallback;

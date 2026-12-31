@@ -3,7 +3,7 @@ use l4d2_server_hub_lib::errors::AppError;
 use l4d2_server_hub_lib::import_export::{export_data, import_data, BackupPayload};
 use l4d2_server_hub_lib::models::{
     AppSettings, Favorite, FavoriteGroup, FavoriteInput, HistoryRecord, HttpProxyMode, LogLevel,
-    ServerDetailsDisplayMode, ServerSnapshot, ServerSnapshotInput,
+    ServerDetailsDisplayMode, ServerListSource, ServerSnapshot, ServerSnapshotInput,
 };
 
 async fn memory_pool() -> sqlx::SqlitePool {
@@ -127,6 +127,88 @@ async fn assert_existing_data_unchanged(
         .unwrap();
     assert_eq!(favorites.len(), 1);
     assert_eq!(favorites[0].id, existing_favorite.id);
+}
+
+#[tokio::test]
+async fn steam_preferences_and_query_port_round_trip_without_credentials() {
+    let source = memory_pool().await;
+    let settings = AppSettings {
+        server_list_source: ServerListSource::Steam,
+        steam_cache_seconds: 180,
+        ..Default::default()
+    };
+    l4d2_server_hub_lib::settings_store::save_settings(&source, &settings)
+        .await
+        .unwrap();
+    let mut snapshot = valid_snapshot();
+    snapshot.query_port = std::num::NonZeroU16::new(27020);
+    let input = FavoriteInput {
+        address: snapshot.address.clone(),
+        server_id: None,
+        group_id: "default".into(),
+        custom_name: None,
+        notes: String::new(),
+        tags: vec![],
+    };
+    let mut wrong = input.clone();
+    wrong.address = "127.0.0.1:27016".into();
+    assert!(
+        l4d2_server_hub_lib::favorites_store::add_favorite_with_snapshot(
+            &source,
+            wrong,
+            Some(&snapshot)
+        )
+        .await
+        .is_err()
+    );
+    l4d2_server_hub_lib::favorites_store::add_favorite_with_snapshot(
+        &source,
+        input,
+        Some(&snapshot),
+    )
+    .await
+    .unwrap();
+    let mut json = serde_json::to_value(export_data(&source).await.unwrap()).unwrap();
+    assert!(json["settings"].get("steamApiKey").is_none());
+    let target = memory_pool().await;
+    let imported = import_data(&target, serde_json::from_value(json.clone()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        imported.settings.server_list_source,
+        ServerListSource::Steam
+    );
+    assert_eq!(imported.settings.steam_cache_seconds, 180);
+    assert_eq!(
+        imported.favorites[0]
+            .last_snapshot
+            .as_ref()
+            .unwrap()
+            .query_port,
+        snapshot.query_port
+    );
+    json["settings"]["steamApiKey"] = "secret".into();
+    assert!(serde_json::from_value::<BackupPayload>(json).is_err());
+}
+
+#[tokio::test]
+async fn old_backups_default_to_third_party_and_invalid_cache_does_not_replace_data() {
+    let pool = memory_pool().await;
+    let (group, favorite) = seed_existing_data(&pool).await;
+    let mut value = serde_json::to_value(export_data(&pool).await.unwrap()).unwrap();
+    let settings = value["settings"].as_object_mut().unwrap();
+    settings.remove("serverListSource");
+    settings.remove("steamCacheSeconds");
+    let mut payload: BackupPayload = serde_json::from_value(value).unwrap();
+    assert_eq!(
+        payload.settings.server_list_source,
+        ServerListSource::ThirdParty
+    );
+    assert_eq!(payload.settings.steam_cache_seconds, 60);
+    payload.settings.steam_cache_seconds = 0;
+    payload.favorites.clear();
+    assert!(import_data(&pool, payload).await.is_err());
+    assert_existing_data_unchanged(&pool, &group, &favorite).await;
 }
 
 #[tokio::test]
@@ -361,6 +443,7 @@ async fn import_rejects_inconsistent_last_snapshot_before_replacing_data() {
 
     let now = Utc::now();
     let inconsistent_snapshot = ServerSnapshot {
+        query_port: None,
         server_id: None,
         address: "10.0.0.1:27015".to_string(),
         ip: "127.0.0.1".to_string(),
@@ -408,6 +491,7 @@ async fn import_rejects_inconsistent_history_snapshot_before_replacing_data() {
 
     let now = Utc::now();
     let inconsistent_snapshot = ServerSnapshot {
+        query_port: None,
         server_id: Some("bad-history-server".to_string()),
         address: "10.0.0.1:27015".to_string(),
         ip: "127.0.0.1".to_string(),

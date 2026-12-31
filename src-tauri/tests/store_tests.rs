@@ -80,6 +80,11 @@ async fn settings_round_trip_uses_defaults_then_saved_value() {
         .await
         .unwrap();
     assert_eq!(settings.server_browser.page_size, 50);
+    assert_eq!(
+        settings.server_list_source,
+        l4d2_server_hub_lib::models::ServerListSource::ThirdParty
+    );
+    assert_eq!(settings.steam_cache_seconds, 60);
     assert!(settings
         .server_browser
         .filters
@@ -114,6 +119,8 @@ async fn settings_round_trip_uses_defaults_then_saved_value() {
     ));
 
     let mut changed = settings.clone();
+    changed.server_list_source = l4d2_server_hub_lib::models::ServerListSource::Steam;
+    changed.steam_cache_seconds = 120;
     changed.server_browser.page_size = 100;
     changed.server_browser.filters.query = "coop".to_string();
     changed.server_browser.sort = l4d2_server_hub_lib::models::ServerSort::PlayersDesc;
@@ -132,6 +139,12 @@ async fn settings_round_trip_uses_defaults_then_saved_value() {
         .await
         .unwrap();
     assert_eq!(loaded.server_browser.page_size, 100);
+    assert_eq!(
+        loaded.server_list_source,
+        l4d2_server_hub_lib::models::ServerListSource::Steam
+    );
+    assert_eq!(loaded.steam_cache_seconds, 120);
+    assert!(loaded.use_a2s());
     assert_eq!(loaded.server_browser.filters.query, "coop");
     assert!(matches!(
         loaded.server_browser.sort,

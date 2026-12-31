@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Download,
+  ExternalLink,
+  Eye,
+  EyeOff,
   FolderOpen,
   RefreshCw,
   Save,
@@ -41,10 +44,13 @@ import type {
   LogLevel,
   ServerDetailsDisplayMode,
   ServerDetailsQueryMode,
+  ServerListSource,
   ThemePreference,
 } from "@/lib/types";
 
 type SettingsDraft = {
+  serverListSource: ServerListSource;
+  steamCacheSeconds: string;
   httpTimeoutMs: string;
   a2sTimeoutMs: string;
   serverDetailsQueryMode: ServerDetailsQueryMode;
@@ -57,7 +63,7 @@ type SettingsDraft = {
   loggingLevel: LogLevel;
 };
 
-type NumericDraftKey = "httpTimeoutMs" | "a2sTimeoutMs";
+type NumericDraftKey = "httpTimeoutMs" | "a2sTimeoutMs" | "steamCacheSeconds";
 type SettingsDraftKey = keyof SettingsDraft;
 
 type SettingsValidation = {
@@ -71,10 +77,13 @@ const NUMERIC_RULES: Record<
 > = {
   httpTimeoutMs: { min: 250, max: 30000 },
   a2sTimeoutMs: { min: 250, max: 30000 },
+  steamCacheSeconds: { min: 1, max: 3600 },
 };
 
 function draftFromSettings(settings: AppSettings): SettingsDraft {
   return {
+    serverListSource: settings.serverListSource,
+    steamCacheSeconds: String(settings.steamCacheSeconds),
     httpTimeoutMs: String(settings.httpTimeoutMs),
     a2sTimeoutMs: String(settings.a2sTimeoutMs),
     serverDetailsQueryMode: settings.serverDetailsQueryMode,
@@ -96,6 +105,13 @@ export function SettingsPage({ isActive = true }: SettingsPageProps) {
   const { settings, settingsLoaded, replaceSettings, saveSettings } = useAppPreferences();
   const { locale, messages } = useI18n();
   const [draft, setDraft] = useState<SettingsDraft>(draftFromSettings(settings));
+  const steam = messages.settings.steam;
+  const steamSelected = draft.serverListSource === "steam";
+  const [steamKey, setSteamKey] = useState("");
+  const [showKey, setShowKey] = useState(false);
+  const [hasSavedKey, setHasSavedKey] = useState<boolean | null>(null);
+  const [testing, setTesting] = useState(false);
+  const [keyError, setKeyError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
@@ -119,6 +135,23 @@ export function SettingsPage({ isActive = true }: SettingsPageProps) {
   const downloadingExportRef = useRef(false);
 
   useEffect(() => {
+    if (!isActive || !steamSelected) {
+      setShowKey(false);
+      setSteamKey("");
+      setKeyError(null);
+      return;
+    }
+    let current = true;
+    setHasSavedKey(null);
+    void api.hasSteamApiKey().then((saved) => {
+      if (current) setHasSavedKey(saved);
+    }).catch(() => {
+      if (current) setKeyError(steam.errors.steamKeyUnavailable);
+    });
+    return () => { current = false; };
+  }, [isActive, steamSelected, steam.errors.steamKeyUnavailable]);
+
+  useEffect(() => {
     setDraft(draftFromSettings(settings));
     setValidationError(null);
   }, [
@@ -127,6 +160,8 @@ export function SettingsPage({ isActive = true }: SettingsPageProps) {
     settings.httpProxy.mode,
     settings.httpTimeoutMs,
     settings.a2sTimeoutMs,
+    settings.serverListSource,
+    settings.steamCacheSeconds,
     settings.serverDetailsQueryMode,
     settings.serverDetailsDisplayMode,
     settings.logging.enabled,
@@ -149,6 +184,8 @@ export function SettingsPage({ isActive = true }: SettingsPageProps) {
           return messages.settings.labels.httpTimeout;
         case "a2sTimeoutMs":
           return messages.settings.labels.a2sTimeout;
+        case "steamCacheSeconds":
+          return steam.cache;
       }
     };
 
@@ -176,7 +213,9 @@ export function SettingsPage({ isActive = true }: SettingsPageProps) {
     for (const [key, rule] of Object.entries(NUMERIC_RULES) as Array<
       [NumericDraftKey, { min: number; max: number }]
     >) {
-      const parsed = Number(draft[key]);
+      const parsed = key === "steamCacheSeconds" && !steamSelected
+        ? settings.steamCacheSeconds
+        : Number(draft[key]);
       if (!Number.isInteger(parsed)) {
         errors[key] = buildNumberError(
           numberLabel(key),
@@ -224,6 +263,8 @@ export function SettingsPage({ isActive = true }: SettingsPageProps) {
       errors,
       settings: {
         ...settings,
+        serverListSource: draft.serverListSource,
+        steamCacheSeconds: parsedValues.steamCacheSeconds,
         httpTimeoutMs: parsedValues.httpTimeoutMs,
         a2sTimeoutMs: parsedValues.a2sTimeoutMs,
         serverDetailsQueryMode: draft.serverDetailsQueryMode,
@@ -241,7 +282,7 @@ export function SettingsPage({ isActive = true }: SettingsPageProps) {
         },
       },
     } satisfies SettingsValidation;
-  }, [draft, locale, messages.settings.labels, settings]);
+  }, [draft, locale, messages.settings.labels, settings, steam.cache, steamSelected]);
 
   const updateDraft = <Key extends keyof SettingsDraft>(
     key: Key,
@@ -262,6 +303,9 @@ export function SettingsPage({ isActive = true }: SettingsPageProps) {
       const latest = await api.getSettings();
       replaceSettings(latest);
       setDraft(draftFromSettings(latest));
+      setSteamKey("");
+      setShowKey(false);
+      setKeyError(null);
       setValidationError(null);
       setError(null);
       toast.success(messages.settings.loadSuccess);
@@ -275,12 +319,40 @@ export function SettingsPage({ isActive = true }: SettingsPageProps) {
     }
   };
 
+  const validateSteamKey = () => {
+    if (!steamSelected) return true;
+    const key = steamKey.trim();
+    const message = key
+      ? (/^[0-9a-f]{32}$/i.test(key) ? null : steam.invalid)
+      : (hasSavedKey === false ? steam.required : null);
+    setKeyError(message);
+    return !message;
+  };
+
+  const handleTestSteam = async () => {
+    if (testing || !validateSteamKey()) return;
+    if (!validation.settings) {
+      toast.error(Object.values(validation.errors)[0] ?? messages.settings.invalidSettings);
+      return;
+    }
+    setTesting(true);
+    try {
+      await api.testSteamConnection(validation.settings, steamKey.trim() || undefined);
+      toast.success(steam.testOk);
+    } catch (testError) {
+      setKeyError(formatCommandError(testError, steam.testFailed, steam.errors));
+    } finally {
+      setTesting(false);
+    }
+  };
+
   const handleSave = async () => {
     if (savingRef.current) {
       return;
     }
 
     const nextSettings = validation.settings;
+    if (!validateSteamKey()) return;
     if (!nextSettings) {
       const message =
         Object.values(validation.errors)[0] ?? messages.settings.invalidSettings;
@@ -292,10 +364,14 @@ export function SettingsPage({ isActive = true }: SettingsPageProps) {
     savingRef.current = true;
     setSaving(true);
     try {
-      await saveSettings(nextSettings);
+      const newKey = steamSelected ? steamKey.trim() || undefined : undefined;
+      await saveSettings(nextSettings, newKey);
+      if (newKey) setHasSavedKey(true);
+      setSteamKey("");
+      setShowKey(false);
       toast.success(messages.settings.saveSuccess);
     } catch (saveError) {
-      const message = formatCommandError(saveError, messages.settings.saveFailed);
+      const message = formatCommandError(saveError, messages.settings.saveFailed, steam.errors);
       toast.error(message);
     } finally {
       savingRef.current = false;
@@ -398,6 +474,10 @@ export function SettingsPage({ isActive = true }: SettingsPageProps) {
     try {
       const imported = await api.importData(payload);
       replaceSettings(imported.settings);
+      setDraft(draftFromSettings(imported.settings));
+      setSteamKey("");
+      setShowKey(false);
+      setKeyError(null);
       setImportJson("");
       setImportReplaceConfirmed(false);
       setImportDialogOpen(false);
@@ -474,7 +554,7 @@ export function SettingsPage({ isActive = true }: SettingsPageProps) {
             />
             {loadingSettings ? messages.common.refreshing : messages.common.refresh}
           </Button>
-          <Button type="button" size="sm" disabled={saving} onClick={() => void handleSave()}>
+          <Button type="button" size="sm" disabled={!settingsLoaded || saving || testing} onClick={() => void handleSave()}>
             <Save data-icon="inline-start" />
             {saving ? messages.common.saving : messages.common.save}
           </Button>
@@ -503,7 +583,125 @@ export function SettingsPage({ isActive = true }: SettingsPageProps) {
                 {messages.common.refreshing}...
               </div>
             ) : (
-              <form className="grid gap-5 md:grid-cols-[220px_minmax(0,1fr)]">
+              <form
+                className="grid gap-5 md:grid-cols-[220px_minmax(0,1fr)]"
+                onSubmit={(event) => event.preventDefault()}
+              >
+                <div>
+                  <label htmlFor="server-list-source" className="text-sm font-medium text-foreground">
+                    {steam.source}
+                  </label>
+                  <p className="text-xs text-muted-foreground">
+                    {steamSelected ? steam.directDescription : steam.thirdPartyDescription}
+                  </p>
+                </div>
+                <Select
+                  disabled={saving || testing}
+                  value={draft.serverListSource}
+                  onValueChange={(value) => updateDraft("serverListSource", value as ServerListSource)}
+                >
+                  <SelectTrigger id="server-list-source" className="w-56">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      <SelectItem value="thirdParty">{steam.thirdParty}</SelectItem>
+                      <SelectItem value="steam">Steam Web API</SelectItem>
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+
+                {steamSelected ? (
+                  <>
+                    <div>
+                      <label htmlFor="steam-key" className="text-sm font-medium text-foreground">
+                        Steam Web API Key
+                      </label>
+                      <p id="steam-key-description" className="text-xs text-muted-foreground">
+                        {steam.keyDescription}
+                      </p>
+                    </div>
+                    <div className="flex min-w-0 flex-col gap-1.5">
+                      <div className="relative w-56 max-w-full">
+                        <Input
+                          id="steam-key"
+                          className="pr-9 [&::-ms-reveal]:hidden"
+                          type={showKey ? "text" : "password"}
+                          autoComplete="off"
+                          autoCapitalize="none"
+                          spellCheck={false}
+                          aria-describedby="steam-key-description"
+                          aria-invalid={!!keyError}
+                          disabled={saving || testing}
+                          placeholder={hasSavedKey ? steam.savedKey : steam.enterKey}
+                          value={steamKey}
+                          onChange={(event) => {
+                            setSteamKey(event.target.value);
+                            setKeyError(null);
+                          }}
+                        />
+                        <Button
+                          type="button"
+                          size="icon-sm"
+                          variant="ghost"
+                          className="absolute top-1/2 right-1 -translate-y-1/2"
+                          aria-label={showKey ? steam.hideKey : steam.showKey}
+                          disabled={!steamKey}
+                          onClick={() => setShowKey((shown) => !shown)}
+                        >
+                          {showKey ? <EyeOff /> : <Eye />}
+                        </Button>
+                      </div>
+                      {keyError ? (
+                        <p role="alert" className="text-xs text-destructive">{keyError}</p>
+                      ) : null}
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={testing || saving}
+                          onClick={() => void handleTestSteam()}
+                        >
+                          {testing ? <RefreshCw className="animate-spin" /> : null}
+                          {testing ? steam.testing : steam.test}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="link"
+                          size="sm"
+                          onClick={() => void api.openSteamKeyRegistration().catch(() => toast.error(steam.registerError))}
+                        >
+                          {steam.register}
+                          <ExternalLink data-icon="inline-end" />
+                        </Button>
+                      </div>
+                    </div>
+                    <div>
+                      <label htmlFor="steam-cache" className="text-sm font-medium text-foreground">
+                        {steam.cache}
+                      </label>
+                      <p className="text-xs text-muted-foreground">{steam.cacheDescription}</p>
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      <Input
+                        id="steam-cache"
+                        className="w-56"
+                        type="number"
+                        min={NUMERIC_RULES.steamCacheSeconds.min}
+                        max={NUMERIC_RULES.steamCacheSeconds.max}
+                        value={draft.steamCacheSeconds}
+                        onChange={(event) => updateDraft("steamCacheSeconds", event.target.value)}
+                      />
+                      {validation.errors.steamCacheSeconds ? (
+                        <p className="text-xs text-destructive" role="alert">
+                          {validation.errors.steamCacheSeconds}
+                        </p>
+                      ) : null}
+                    </div>
+                  </>
+                ) : null}
+
                 <div>
                   <label htmlFor="http-timeout" className="text-sm font-medium text-foreground">
                     {messages.settings.labels.httpTimeout}
@@ -562,11 +760,12 @@ export function SettingsPage({ isActive = true }: SettingsPageProps) {
                     {messages.settings.labels.detailsQueryMode}
                   </label>
                   <p className="text-xs text-muted-foreground">
-                    {messages.settings.labels.detailsQueryModeDescription}
+                    {steamSelected ? steam.details : messages.settings.labels.detailsQueryModeDescription}
                   </p>
                 </div>
                 <Select
-                  value={draft.serverDetailsQueryMode}
+                  disabled={steamSelected}
+                  value={steamSelected ? "a2sUdp" : draft.serverDetailsQueryMode}
                   onValueChange={(value) =>
                     updateDraft(
                       "serverDetailsQueryMode",

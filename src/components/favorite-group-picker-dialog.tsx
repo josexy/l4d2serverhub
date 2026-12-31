@@ -238,7 +238,8 @@ export function FavoriteGroupPickerDialog({
     setSavingFavorite(true);
 
     try {
-      const saved = await api.addFavorite({ ...draft, groupId });
+      const { snapshot, ...input } = draft;
+      const saved = await api.addFavorite({ ...input, groupId }, snapshot);
       if (sessionIdRef.current !== sessionId) {
         return;
       }

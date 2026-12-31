@@ -3,8 +3,8 @@ use crate::import_export::BackupPayload;
 use crate::models::{
     AppSettings, Favorite, FavoriteGroup, FavoriteInput, HistoryRecord,
     SavedServerSnapshotProgressEvent, SavedServerSnapshotQueryParams,
-    SavedServerSnapshotQueryResult, SearchHistoryRecord, ServerDetails, ServerDetailsQueryMode,
-    ServerFilters, ServerQueryParams, ServerQueryResult, ServerSnapshot, ServerSort,
+    SavedServerSnapshotQueryResult, SearchHistoryRecord, ServerDetails, ServerFilters,
+    ServerListSource, ServerQueryParams, ServerQueryResult, ServerSnapshot, ServerSort,
 };
 use crate::upstream_api::{UpstreamApiConfig, UpstreamClientCache, UpstreamServerClient};
 use crate::{favorites_store, history_store, import_export, search_history_store, settings_store};
@@ -43,6 +43,7 @@ fn log_command_error(operation: &str, error: &AppError) {
 pub async fn query_servers(
     state: State<'_, SharedState>,
     params: ServerQueryParams,
+    force_refresh: Option<bool>,
 ) -> CommandResult<ServerQueryResult> {
     command_result(
         "query_servers",
@@ -51,6 +52,7 @@ pub async fn query_servers(
             &state.upstream_config,
             &state.upstream_client_cache,
             params,
+            force_refresh.unwrap_or_default(),
         )
         .await,
     )
@@ -62,6 +64,7 @@ pub async fn get_server_details(
     address: String,
     server_id: Option<String>,
     fallback_name: Option<String>,
+    query_port: Option<std::num::NonZeroU16>,
 ) -> CommandResult<ServerDetails> {
     command_result(
         "get_server_details",
@@ -72,6 +75,7 @@ pub async fn get_server_details(
             &address,
             server_id.as_deref(),
             fallback_name.as_deref(),
+            query_port,
         )
         .await,
     )
@@ -110,8 +114,12 @@ pub async fn list_favorites(state: State<'_, SharedState>) -> CommandResult<Vec<
 pub async fn add_favorite(
     state: State<'_, SharedState>,
     input: FavoriteInput,
+    snapshot: Option<ServerSnapshot>,
 ) -> CommandResult<Favorite> {
-    command_result("add_favorite", add_favorite_impl(&state.pool, input).await)
+    command_result(
+        "add_favorite",
+        add_favorite_impl(&state.pool, input, snapshot.as_ref()).await,
+    )
 }
 
 #[tauri::command]
@@ -268,14 +276,34 @@ pub async fn get_settings(state: State<'_, SharedState>) -> CommandResult<AppSet
 }
 
 #[tauri::command]
+pub async fn has_steam_api_key() -> CommandResult<bool> {
+    command_result(
+        "has_steam_api_key",
+        crate::steam_key::read().await.map(|key| key.is_some()),
+    )
+}
+
+#[tauri::command]
+pub async fn test_steam_connection(
+    settings: AppSettings,
+    steam_api_key: Option<String>,
+) -> CommandResult<()> {
+    command_result(
+        "test_steam_connection",
+        crate::upstream_api::steam::test_connection(&settings, steam_api_key).await,
+    )
+}
+
+#[tauri::command]
 pub async fn update_settings(
     app: AppHandle,
     state: State<'_, SharedState>,
     settings: AppSettings,
+    steam_api_key: Option<String>,
 ) -> CommandResult<AppSettings> {
     command_result(
         "update_settings",
-        update_settings_with_tray_update(&app, &state.pool, &state.log_state, settings).await,
+        update_settings_with_tray_update(&app, &state, settings, steam_api_key).await,
     )
 }
 
@@ -300,7 +328,7 @@ pub async fn import_data(
 ) -> CommandResult<BackupPayload> {
     command_result(
         "import_data",
-        import_data_with_tray_update(&app, &state.pool, &state.log_state, payload).await,
+        import_data_with_tray_update(&app, &state, payload).await,
     )
 }
 
@@ -318,11 +346,39 @@ async fn query_servers_impl(
     pool: &SqlitePool,
     upstream_config: &Arc<UpstreamConfigState>,
     upstream_client_cache: &UpstreamClientCache,
-    params: ServerQueryParams,
+    mut params: ServerQueryParams,
+    force_refresh: bool,
 ) -> AppResult<ServerQueryResult> {
     let started_at = Instant::now();
     let settings = settings_store::get_settings(pool).await?;
+    if settings.server_list_source == ServerListSource::Steam {
+        normalize_query_addresses(&mut params)?;
+        return upstream_client_cache
+            .steam
+            .query(&settings, &params, force_refresh)
+            .await;
+    }
     log_command_timing("query_servers", "loaded settings", started_at.elapsed());
+    upstream_config
+        .third_party(query_third_party_servers(
+            pool,
+            upstream_config,
+            upstream_client_cache,
+            params,
+            &settings,
+            started_at,
+        ))
+        .await
+}
+
+async fn query_third_party_servers(
+    pool: &SqlitePool,
+    upstream_config: &Arc<UpstreamConfigState>,
+    upstream_client_cache: &UpstreamClientCache,
+    params: ServerQueryParams,
+    settings: &AppSettings,
+    started_at: Instant,
+) -> AppResult<ServerQueryResult> {
     log::debug!(
         "query_servers requested: page={}, page_size={}, query='{}', addresses={}",
         params.page,
@@ -448,18 +504,42 @@ async fn get_server_details_impl(
     address: &str,
     server_id: Option<&str>,
     fallback_name: Option<&str>,
+    query_port: Option<std::num::NonZeroU16>,
 ) -> AppResult<ServerDetails> {
     let settings = settings_store::get_settings(pool).await?;
-    if settings.server_details_query_mode == ServerDetailsQueryMode::A2sUdp {
+    if settings.use_a2s() {
         return crate::a2s_query::query_server_details(
             address,
             server_id,
             fallback_name,
+            query_port,
             Duration::from_millis(settings.a2s_timeout_ms),
         )
         .await;
     }
 
+    upstream_config
+        .third_party(get_third_party_details(
+            pool,
+            upstream_config,
+            upstream_client_cache,
+            address,
+            server_id,
+            fallback_name,
+            &settings,
+        ))
+        .await
+}
+
+async fn get_third_party_details(
+    pool: &SqlitePool,
+    upstream_config: &Arc<UpstreamConfigState>,
+    upstream_client_cache: &UpstreamClientCache,
+    address: &str,
+    server_id: Option<&str>,
+    fallback_name: Option<&str>,
+    settings: &AppSettings,
+) -> AppResult<ServerDetails> {
     let upstream_config_value = upstream_config_for_request(upstream_config).await;
     let client = upstream_client_cache
         .get_or_create(
@@ -619,8 +699,12 @@ async fn list_favorites_impl(pool: &SqlitePool) -> AppResult<Vec<Favorite>> {
     favorites_store::list_favorites(pool).await
 }
 
-async fn add_favorite_impl(pool: &SqlitePool, input: FavoriteInput) -> AppResult<Favorite> {
-    favorites_store::add_favorite(pool, input).await
+async fn add_favorite_impl(
+    pool: &SqlitePool,
+    input: FavoriteInput,
+    snapshot: Option<&ServerSnapshot>,
+) -> AppResult<Favorite> {
+    favorites_store::add_favorite_with_snapshot(pool, input, snapshot).await
 }
 
 async fn update_favorite_impl(
@@ -674,15 +758,41 @@ async fn get_settings_impl(pool: &SqlitePool) -> AppResult<AppSettings> {
 
 async fn update_settings_with_tray_update(
     app: &AppHandle,
-    pool: &SqlitePool,
-    log_state: &crate::logging::LogState,
+    state: &SharedState,
     settings: AppSettings,
+    steam_api_key: Option<String>,
 ) -> AppResult<AppSettings> {
-    let saved = update_settings_impl(pool, log_state, settings).await?;
+    settings.validate().map_err(AppError::InvalidSettings)?;
+    let key_changed = steam_api_key.is_some();
+    let previous = settings_store::get_settings(&state.pool).await?;
+    if let Some(key) = steam_api_key {
+        if settings.server_list_source != ServerListSource::Steam {
+            return Err(AppError::InvalidSettings(
+                "Select Steam Web API to configure its key".into(),
+            ));
+        }
+        crate::steam_key::save(key).await?;
+    } else if settings.server_list_source == ServerListSource::Steam
+        && previous.server_list_source != ServerListSource::Steam
+    {
+        crate::steam_key::resolve(None).await?;
+    }
+    let saved = update_settings_impl(&state.pool, &state.log_state, settings).await?;
+    state.upstream_config.set_source(saved.server_list_source);
+    if steam_query_changed(&previous, &saved, key_changed) {
+        state.upstream_client_cache.steam.clear().await;
+    }
     system_tray::apply_tray_language(app, &saved.language).map_err(|err| {
         crate::errors::AppError::Unexpected(format!("failed to update system tray language: {err}"))
     })?;
     Ok(saved)
+}
+
+fn steam_query_changed(previous: &AppSettings, next: &AppSettings, key_changed: bool) -> bool {
+    key_changed
+        || previous.server_list_source != next.server_list_source
+        || previous.http_proxy != next.http_proxy
+        || previous.http_timeout_ms != next.http_timeout_ms
 }
 
 async fn update_settings_impl(
@@ -702,11 +812,14 @@ async fn update_settings_impl(
 
 async fn import_data_with_tray_update(
     app: &AppHandle,
-    pool: &SqlitePool,
-    log_state: &crate::logging::LogState,
+    state: &SharedState,
     payload: BackupPayload,
 ) -> AppResult<BackupPayload> {
-    let imported = import_data_impl(pool, log_state, payload).await?;
+    let imported = import_data_impl(&state.pool, &state.log_state, payload).await?;
+    state
+        .upstream_config
+        .set_source(imported.settings.server_list_source);
+    state.upstream_client_cache.steam.clear().await;
     system_tray::apply_tray_language(app, &imported.settings.language).map_err(|err| {
         crate::errors::AppError::Unexpected(format!("failed to update system tray language: {err}"))
     })?;
@@ -993,6 +1106,7 @@ mod tests {
     async fn get_server_details_errors_when_address_lookup_returns_no_match() {
         let client = FakeUpstreamClient::with_single_detail(
             ServerQueryResult {
+                possibly_truncated: false,
                 items: Vec::new(),
                 page: 1,
                 page_size: 1,
@@ -1038,6 +1152,35 @@ mod tests {
         assert!(matches!(error, AppError::InvalidAddress(_)));
         assert!(client.take_query_calls().is_empty());
         assert!(client.take_detail_calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn steam_source_overrides_http_details_and_never_falls_back_on_list_errors() {
+        let pool = memory_pool().await;
+        let settings = AppSettings {
+            server_list_source: ServerListSource::Steam,
+            server_details_query_mode: crate::models::ServerDetailsQueryMode::Http,
+            ..Default::default()
+        };
+        settings_store::save_settings(&pool, &settings)
+            .await
+            .unwrap();
+        let config = Arc::new(UpstreamConfigState::new(UpstreamApiConfig::default()));
+        config.set_source(ServerListSource::Steam);
+        let clients = UpstreamClientCache::default();
+        let result =
+            get_server_details_impl(&pool, &config, &clients, "not-a-server", None, None, None)
+                .await;
+        assert!(matches!(result, Err(AppError::InvalidAddress(_))));
+        let params = ServerQueryParams {
+            page: 1,
+            page_size: 50,
+            filters: ServerFilters::default(),
+            sort: ServerSort::None,
+            addresses: Some(vec!["invalid".into()]),
+        };
+        let result = query_servers_impl(&pool, &config, &clients, params, false).await;
+        assert!(matches!(result, Err(AppError::InvalidAddress(_))));
     }
 
     #[tokio::test]
@@ -1091,6 +1234,7 @@ mod tests {
             "https://1.2.3.4:27015",
             None,
             None,
+            None,
         )
         .await
         .expect_err("A2S mode should validate the server address before HTTP client setup");
@@ -1116,6 +1260,27 @@ mod tests {
         assert!(matches!(loaded.theme, ThemePreference::Dark));
         assert!(matches!(loaded.language, LanguagePreference::ZhCn));
         assert_eq!(loaded.server_browser.page_size, 24);
+    }
+
+    #[test]
+    fn changing_steam_network_options_invalidates_pending_work_but_filters_do_not() {
+        let original = AppSettings {
+            server_list_source: ServerListSource::Steam,
+            ..Default::default()
+        };
+        let mut updated = original.clone();
+        updated.server_browser.filters.query = "coop".into();
+        updated.a2s_timeout_ms = 1000;
+        assert!(!steam_query_changed(&original, &updated, false));
+        assert!(steam_query_changed(&original, &updated, true));
+        updated.http_proxy.mode = crate::models::HttpProxyMode::None;
+        assert!(steam_query_changed(&original, &updated, false));
+        updated.http_proxy = original.http_proxy.clone();
+        updated.http_timeout_ms = 30000;
+        assert!(steam_query_changed(&original, &updated, false));
+        updated.http_timeout_ms = original.http_timeout_ms;
+        updated.server_list_source = ServerListSource::ThirdParty;
+        assert!(steam_query_changed(&original, &updated, false));
     }
 
     #[tokio::test]
@@ -1220,7 +1385,7 @@ mod tests {
             tags: vec!["coop".to_string()],
         };
 
-        let favorite = add_favorite_impl(&pool, input.clone()).await.unwrap();
+        let favorite = add_favorite_impl(&pool, input.clone(), None).await.unwrap();
         let favorites = list_favorites_impl(&pool).await.unwrap();
 
         assert_eq!(favorite.address, input.address);
@@ -1405,6 +1570,7 @@ mod tests {
 
     fn sample_query_result_with_server_id(address: &str, server_id: &str) -> ServerQueryResult {
         ServerQueryResult {
+            possibly_truncated: false,
             items: vec![sample_snapshot_with_server_id(
                 address,
                 "Valve Left4Dead 2 Hong Kong Server",
@@ -1423,6 +1589,7 @@ mod tests {
 
     fn sample_unsorted_query_result() -> ServerQueryResult {
         ServerQueryResult {
+            possibly_truncated: false,
             items: vec![
                 sample_snapshot_with_players("10.0.0.1:27015", "Middle", 4),
                 sample_snapshot_with_players("10.0.0.2:27015", "Low", 1),

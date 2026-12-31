@@ -123,7 +123,29 @@ pub async fn list_favorites(pool: &SqlitePool) -> AppResult<Vec<Favorite>> {
 }
 
 pub async fn add_favorite(pool: &SqlitePool, input: FavoriteInput) -> AppResult<Favorite> {
-    steam_launcher::build_steam_connect_url(&input.address)?;
+    add_favorite_with_snapshot(pool, input, None).await
+}
+
+pub async fn add_favorite_with_snapshot(
+    pool: &SqlitePool,
+    input: FavoriteInput,
+    snapshot: Option<&ServerSnapshot>,
+) -> AppResult<Favorite> {
+    let address = steam_launcher::parse_server_address(&input.address)?;
+    if let Some(snapshot) = snapshot {
+        snapshot
+            .validate_address_consistency()
+            .map_err(AppError::InvalidAddress)?;
+        if snapshot.address != address.as_string() {
+            return Err(AppError::InvalidAddress(
+                "Favorite and snapshot addresses differ".into(),
+            ));
+        }
+    }
+    let snapshot_json = snapshot
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(database_error)?;
     ensure_group_exists(pool, &input.group_id).await?;
 
     let now = Utc::now();
@@ -135,7 +157,7 @@ pub async fn add_favorite(pool: &SqlitePool, input: FavoriteInput) -> AppResult<
              id, address, server_id, group_id, custom_name, notes, tags_json,
              last_snapshot_json, created_at, updated_at, last_connected_at
          )
-         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL)",
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
     )
     .bind(&id)
     .bind(&input.address)
@@ -144,6 +166,7 @@ pub async fn add_favorite(pool: &SqlitePool, input: FavoriteInput) -> AppResult<
     .bind(&input.custom_name)
     .bind(&input.notes)
     .bind(tags_json)
+    .bind(snapshot_json)
     .bind(format_time(now))
     .bind(format_time(now))
     .execute(pool)

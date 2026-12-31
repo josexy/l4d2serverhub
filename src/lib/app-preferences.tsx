@@ -23,7 +23,7 @@ type AppPreferencesContextValue = {
   settingsLoadFailed: boolean;
   effectiveLocale: UiLocale;
   effectiveTheme: EffectiveTheme;
-  saveSettings: (settings: AppSettings) => Promise<AppSettings>;
+  saveSettings: (settings: AppSettings, steamApiKey?: string) => Promise<AppSettings>;
   replaceSettings: (settings: AppSettings) => void;
 };
 
@@ -93,8 +93,8 @@ export function AppPreferencesProvider({ children }: { children: ReactNode }) {
   );
   const effectiveTheme: EffectiveTheme =
     resolvedTheme === "light" ? "light" : "dark";
-  const saveSettings = useCallback(async (nextSettings: AppSettings) => {
-    const saved = await api.updateSettings(nextSettings);
+  const saveSettings = useCallback(async (nextSettings: AppSettings, steamApiKey?: string) => {
+    const saved = await api.updateSettings(nextSettings, steamApiKey);
     setSettings(saved);
     return saved;
   }, []);

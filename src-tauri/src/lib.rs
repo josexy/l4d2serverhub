@@ -9,6 +9,7 @@ pub mod logging;
 pub mod models;
 pub mod search_history_store;
 pub mod settings_store;
+mod steam_key;
 pub mod steam_launcher;
 pub mod system_tray;
 pub mod upstream_api;
@@ -16,6 +17,7 @@ pub mod upstream_config_store;
 
 use chrono::Utc;
 use logging::LogState;
+use models::ServerListSource;
 use sqlx::{
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
     SqlitePool,
@@ -45,6 +47,7 @@ pub type SharedState = Arc<AppState>;
 pub struct UpstreamConfigState {
     current: RwLock<UpstreamApiConfig>,
     refresh_lock: Mutex<()>,
+    source: tokio::sync::watch::Sender<ServerListSource>,
 }
 
 impl UpstreamConfigState {
@@ -52,6 +55,34 @@ impl UpstreamConfigState {
         Self {
             current: RwLock::new(config),
             refresh_lock: Mutex::new(()),
+            source: tokio::sync::watch::Sender::new(ServerListSource::default()),
+        }
+    }
+
+    fn set_source(&self, source: ServerListSource) -> bool {
+        self.source.send_if_modified(|current| {
+            if *current == source {
+                return false;
+            }
+            *current = source;
+            true
+        })
+    }
+
+    // Cancel in-flight third-party calls, including nonce retries, when the source changes.
+    async fn third_party<T>(
+        &self,
+        request: impl std::future::Future<Output = errors::AppResult<T>>,
+    ) -> errors::AppResult<T> {
+        let mut source = self.source.subscribe();
+        let changed = || errors::AppError::UpstreamUnavailable("Server list source changed".into());
+        if *source.borrow() != ServerListSource::ThirdParty {
+            return Err(changed());
+        }
+        tokio::select! {
+            biased;
+            _ = source.changed() => Err(changed()),
+            result = request => result,
         }
     }
 
@@ -334,14 +365,21 @@ pub fn run() {
                 );
             });
 
-            let upstream_config = Arc::new(UpstreamConfigState::new(
-                startup_upstream_config_from_cache(&pool).unwrap_or_default(),
-            ));
-            let init_pool = pool.clone();
-            let init_upstream_config = Arc::clone(&upstream_config);
-            tauri::async_runtime::spawn(async move {
-                refresh_startup_upstream_config(&init_pool, &init_upstream_config).await;
-            });
+            let config = match startup_settings.server_list_source {
+                ServerListSource::ThirdParty => {
+                    startup_upstream_config_from_cache(&pool).unwrap_or_default()
+                }
+                ServerListSource::Steam => UpstreamApiConfig::default(),
+            };
+            let upstream_config = Arc::new(UpstreamConfigState::new(config));
+            upstream_config.set_source(startup_settings.server_list_source);
+            if startup_settings.server_list_source == ServerListSource::ThirdParty {
+                let init_pool = pool.clone();
+                let init_upstream_config = Arc::clone(&upstream_config);
+                tauri::async_runtime::spawn(async move {
+                    refresh_startup_upstream_config(&init_pool, &init_upstream_config).await;
+                });
+            }
 
             app.manage(Arc::new(AppState {
                 pool,
@@ -380,6 +418,8 @@ pub fn run() {
             commands::add_search_history,
             commands::delete_search_history,
             commands::get_settings,
+            commands::has_steam_api_key,
+            commands::test_steam_connection,
             commands::update_settings,
             commands::export_data,
             commands::write_export_file,
@@ -596,10 +636,11 @@ pub async fn refresh_startup_upstream_config_if_stale(
     let started_at = Instant::now();
     let mut last_timing_at = started_at;
     let settings = match settings_store::get_settings(pool).await {
-        Ok(settings) => settings,
+        Ok(settings) if settings.server_list_source == ServerListSource::ThirdParty => settings,
+        Ok(_) => return upstream_config.current().await,
         Err(err) => {
-            log::warn!("failed to read settings before nonce fetch, using defaults: {err}");
-            models::AppSettings::default()
+            log::warn!("skipping nonce fetch after settings read failure: {err}");
+            return upstream_config.current().await;
         }
     };
     report_startup_timing(
@@ -608,11 +649,12 @@ pub async fn refresh_startup_upstream_config_if_stale(
         &mut last_timing_at,
     );
 
-    let startup_config_result = upstream_api::HttpUpstreamServerClient::startup_config(
-        std::time::Duration::from_millis(settings.http_timeout_ms),
-        &settings.http_proxy,
-    )
-    .await;
+    let startup_config_result = upstream_config
+        .third_party(upstream_api::HttpUpstreamServerClient::startup_config(
+            std::time::Duration::from_millis(settings.http_timeout_ms),
+            &settings.http_proxy,
+        ))
+        .await;
     report_startup_timing(
         "fetched upstream startup nonce",
         started_at,
@@ -642,6 +684,41 @@ pub async fn refresh_startup_upstream_config_if_stale(
 mod tests {
     use super::*;
     use uuid::Uuid;
+
+    #[tokio::test]
+    async fn steam_mode_blocks_nonce_and_cancels_third_party_work_until_switched_back() {
+        let pool = create_pool("sqlite::memory:").await.unwrap();
+        let settings = models::AppSettings {
+            server_list_source: ServerListSource::Steam,
+            ..Default::default()
+        };
+        settings_store::save_settings(&pool, &settings)
+            .await
+            .unwrap();
+        let config = UpstreamConfigState::new(UpstreamApiConfig::default());
+        let request = config.third_party(async {
+            config.set_source(ServerListSource::Steam);
+            std::future::pending::<errors::AppResult<()>>().await
+        });
+        assert!(tokio::time::timeout(Duration::from_secs(1), request)
+            .await
+            .unwrap()
+            .is_err());
+        let blocked: errors::AppResult<()> = config
+            .third_party(async { panic!("must not start any new third-party requests") })
+            .await;
+        assert!(blocked.is_err());
+        assert_eq!(
+            refresh_startup_upstream_config(&pool, &config).await,
+            UpstreamApiConfig::default()
+        );
+        assert!(upstream_config_store::get_cached_nonce(&pool)
+            .await
+            .unwrap()
+            .is_none());
+        config.set_source(ServerListSource::ThirdParty);
+        assert!(config.third_party(async { Ok(()) }).await.is_ok());
+    }
 
     #[tokio::test]
     async fn create_pool_at_path_opens_file_backed_database_and_initializes_schema() {

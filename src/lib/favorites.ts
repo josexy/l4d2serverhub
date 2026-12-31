@@ -2,7 +2,9 @@ import type { Favorite, FavoriteInput, ServerSnapshot } from "@/lib/types";
 
 export const DEFAULT_FAVORITE_GROUP_ID = "default";
 
-export type FavoriteDraft = Omit<FavoriteInput, "groupId">;
+export type FavoriteDraft = Omit<FavoriteInput, "groupId"> & {
+  snapshot?: ServerSnapshot;
+};
 
 export function createFavoriteDraftFromSnapshot(
   snapshot: ServerSnapshot,
@@ -11,6 +13,7 @@ export function createFavoriteDraftFromSnapshot(
 
   return {
     address: snapshot.address,
+    snapshot: snapshot.queryPort ? snapshot : undefined,
     serverId: snapshot.serverId,
     customName: customName || null,
     notes: "",
