@@ -1,5 +1,5 @@
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-import { useEffect, useRef, useState } from "react";
+import { startTransition, useEffect, useRef, useState, type RefObject } from "react";
 import { Copy, ExternalLink, RefreshCw, Star, Users } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
@@ -27,6 +27,7 @@ import { getDisplayModeTags, MODE_TAG_CLASS_NAMES } from "@/lib/mode-tags";
 import { cn } from "@/lib/utils";
 import type {
   AutoRetryMode,
+  ServerDetailTarget,
   ServerDetails,
   ServerPlayer,
   ServerSnapshot,
@@ -37,14 +38,14 @@ const AUTO_RETRY_MODES: AutoRetryMode[] = ["none", "remind", "autoJoin"];
 
 type ServerDetailPanelProps = {
   open: boolean;
-  server: ServerSnapshot | null;
   onOpenChange: (open: boolean) => void;
-} & Omit<ServerDetailContentProps, "active" | "variant" | "server">;
+} & Omit<ServerDetailContentProps, "active" | "variant" | "sheetRef">;
 
 export type ServerDetailContentProps = {
   active: boolean;
   variant?: "sheet" | "window";
-  server: ServerSnapshot | null;
+  sheetRef?: RefObject<HTMLDivElement | null>;
+  server: ServerDetailTarget | null;
   onConnect: (server: ServerSnapshot) => Promise<void> | void;
   onToggleFavorite: (server: ServerSnapshot) => Promise<void> | void;
   onUpdateServer: (server: ServerSnapshot) => void;
@@ -156,9 +157,9 @@ function PlayerList({
         <span className="text-right">{scoreLabel}</span>
         <span className="text-right">{durationLabel}</span>
       </div>
-      {players.map((player) => (
+      {players.map((player, index) => (
         <div
-          key={`${player.name}-${player.durationSec}`}
+          key={`${player.name}-${index}`}
           className="grid grid-cols-[minmax(0,1fr)_64px_72px] gap-2 rounded-md border px-2 py-1.5 text-sm"
         >
           <span className="truncate font-medium">{player.name}</span>
@@ -204,6 +205,7 @@ async function focusCurrentWindow() {
 export function ServerDetailContent({
   active,
   variant = "window",
+  sheetRef,
   server,
   onConnect,
   onToggleFavorite,
@@ -224,7 +226,7 @@ export function ServerDetailContent({
     (details: ServerDetails, mode?: AutoRetryMode) => Promise<void>
   >(async () => {});
   const [rawDetails, setRawDetails] = useState<ServerDetails | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(active && Boolean(server?.address));
   const [error, setError] = useState<string | null>(null);
   const [autoRetryMode, setAutoRetryMode] = useState<AutoRetryMode>("none");
 
@@ -232,18 +234,15 @@ export function ServerDetailContent({
     autoRetryModeRef.current = autoRetryMode;
   }, [autoRetryMode]);
 
-  useEffect(() => {
-    activeAddressRef.current = active ? server?.address ?? null : null;
-    requestIdRef.current += 1;
-    refreshInFlightRef.current = false;
-    autoRetryModeRef.current = "none";
-    setRawDetails(null);
-    setLoading(false);
-    setError(null);
-    setAutoRetryMode("none");
-  }, [active, server?.address]);
-
-  const snapshot = rawDetails?.snapshot ?? server;
+  const savedSnapshot =
+    server && "name" in server ? server : server?.fallbackSnapshot;
+  const fallbackName =
+    server && "fallbackName" in server ? server.fallbackName : savedSnapshot?.name;
+  const snapshot = rawDetails?.snapshot ?? savedSnapshot;
+  const title =
+    snapshot?.name || fallbackName || server?.address || messages.serverDetail.titleFallback;
+  const address =
+    snapshot?.address ?? server?.address ?? messages.serverDetail.descriptionFallback;
   const { metadataLabels, playerColumns } = messages.serverDetail;
   const displayPlayers =
     rawDetails && rawDetails.players.length === 0 && rawDetails.snapshot.players > 0
@@ -300,7 +299,6 @@ export function ServerDetailContent({
     }
 
     const requestAddress = server.address;
-    const requestServer = server;
     const requestId = requestIdRef.current + 1;
     requestIdRef.current = requestId;
     activeAddressRef.current = requestAddress;
@@ -311,10 +309,21 @@ export function ServerDetailContent({
     try {
       const nextDetails = await api.getServerDetails({
         address: requestAddress,
-        queryPort: requestServer.queryPort,
-        serverId: requestServer.serverId,
-        fallbackName: requestServer.name,
+        queryPort: savedSnapshot?.queryPort,
+        serverId: server.serverId,
+        fallbackName,
       });
+
+      // Fetch during the slide, but keep player layout and snapshot writes out of it.
+      const sheet = sheetRef?.current;
+      if (sheet?.dataset.state === "open" && !rawDetails) {
+        const animations = sheet.getAnimations?.() ?? [];
+        await Promise.allSettled(
+          animations
+            .filter((animation) => animation.playState === "running")
+            .map((animation) => animation.finished),
+        );
+      }
 
       if (
         activeAddressRef.current !== requestAddress ||
@@ -323,8 +332,10 @@ export function ServerDetailContent({
         return;
       }
 
-      setRawDetails(nextDetails);
-      onUpdateServer(nextDetails.snapshot);
+      startTransition(() => {
+        setRawDetails(nextDetails);
+        onUpdateServer(nextDetails.snapshot);
+      });
 
       if (checkAutoRetry) {
         await runAutoRetryRef.current(nextDetails);
@@ -342,42 +353,57 @@ export function ServerDetailContent({
         messages.serverDetail.snapshotUnavailable,
       );
       setError(message);
-      onUpdateServer({
-        ...requestServer,
-        lastQueryError: message,
-      });
+      if (savedSnapshot) {
+        onUpdateServer({ ...savedSnapshot, lastQueryError: message });
+      }
       if (showToast) {
         toast.error(message);
       }
     } finally {
-      refreshInFlightRef.current = false;
       if (
         activeAddressRef.current === requestAddress &&
         requestIdRef.current === requestId
       ) {
-        setLoading(false);
+        refreshInFlightRef.current = false;
+        startTransition(() => setLoading(false));
       }
     }
   };
   refreshDetailsRef.current = refreshDetails;
+
+  const handleRefresh = () => {
+    void refreshDetails({ showToast: true, checkAutoRetry: true });
+  };
 
   useEffect(() => {
     if (!active || !server?.address) {
       return;
     }
 
-    void refreshDetailsRef.current({
-      showToast: false,
-      checkAutoRetry: true,
-    });
-    const intervalId = window.setInterval(() => {
+    autoRetryModeRef.current = "none";
+    setRawDetails(null);
+    setLoading(true);
+    setError(null);
+    setAutoRetryMode("none");
+
+    const refresh = () => {
       void refreshDetailsRef.current({
         showToast: false,
         checkAutoRetry: true,
       });
-    }, DETAIL_REFRESH_INTERVAL_MS);
+    };
 
-    return () => window.clearInterval(intervalId);
+    // A cancelled mount (including Strict Mode's first pass) must not issue a query.
+    const frameId = window.requestAnimationFrame(refresh);
+    const intervalId = window.setInterval(refresh, DETAIL_REFRESH_INTERVAL_MS);
+
+    return () => {
+      window.cancelAnimationFrame(frameId);
+      window.clearInterval(intervalId);
+      activeAddressRef.current = null;
+      requestIdRef.current += 1;
+      refreshInFlightRef.current = false;
+    };
   }, [active, server?.address]);
 
   const handleAutoRetryModeChange = (nextMode: AutoRetryMode) => {
@@ -425,20 +451,16 @@ export function ServerDetailContent({
     <div className="flex h-full min-h-0 flex-col">
       {variant === "sheet" ? (
         <SheetHeader className="shrink-0 pr-12">
-          <SheetTitle className="truncate">
-            {snapshot?.name ?? messages.serverDetail.titleFallback}
-          </SheetTitle>
-          <SheetDescription className="truncate">
-            {snapshot ? snapshot.address : messages.serverDetail.descriptionFallback}
-          </SheetDescription>
+          <SheetTitle className="truncate">{title}</SheetTitle>
+          <SheetDescription className="truncate">{address}</SheetDescription>
         </SheetHeader>
       ) : (
         <header className="flex shrink-0 flex-col gap-1 px-4 py-4">
           <h1 className="truncate text-base font-semibold text-foreground">
-            {snapshot?.name ?? messages.serverDetail.titleFallback}
+            {title}
           </h1>
           <p className="truncate text-sm text-muted-foreground">
-            {snapshot ? snapshot.address : messages.serverDetail.descriptionFallback}
+            {address}
           </p>
         </header>
       )}
@@ -492,12 +514,7 @@ export function ServerDetailContent({
               size="sm"
               variant="outline"
               disabled={loading || !server?.address}
-              onClick={() =>
-                void refreshDetailsRef.current({
-                  showToast: true,
-                  checkAutoRetry: true,
-                })
-              }
+              onClick={handleRefresh}
             >
               <RefreshCw data-icon="inline-start" />
               {messages.common.refresh}
@@ -585,7 +602,7 @@ export function ServerDetailContent({
                 </div>
                 {error ? (
                   <p className="text-sm text-destructive">{error}</p>
-                ) : (
+                ) : loading && !rawDetails ? null : (
                   <PlayerList
                     players={displayPlayers}
                     emptyLabel={messages.serverDetail.noPlayers}
@@ -626,10 +643,34 @@ export function ServerDetailContent({
             </Select>
           </section>
         </>
-      ) : (
-        <div className="px-4 text-sm text-muted-foreground">
-          {messages.serverDetail.empty}
+      ) : server?.address ? (
+        <div
+          className="flex items-center gap-2 px-4 text-sm text-muted-foreground"
+          role="status"
+        >
+          {error ? (
+            <>
+              <span className="text-destructive">{error}</span>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={loading}
+                onClick={handleRefresh}
+              >
+                <RefreshCw />
+                {messages.common.refresh}
+              </Button>
+            </>
+          ) : (
+            <>
+              <RefreshCw className="size-4 animate-spin" />
+              {messages.common.refreshing}
+            </>
+          )}
         </div>
+      ) : (
+        <div className="px-4 text-sm text-muted-foreground">{messages.serverDetail.empty}</div>
       )}
     </div>
   );
@@ -646,12 +687,18 @@ export function ServerDetailPanel({
   favoritePending,
   isFavorite,
 }: ServerDetailPanelProps) {
+  const sheetRef = useRef<HTMLDivElement>(null);
+
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent className="w-[560px] gap-0 overflow-hidden sm:max-w-[560px]">
+      <SheetContent
+        ref={sheetRef}
+        className="w-[560px] gap-0 overflow-hidden sm:max-w-[560px]"
+      >
         <ServerDetailContent
           active={open}
           variant="sheet"
+          sheetRef={sheetRef}
           server={server}
           onConnect={onConnect}
           onToggleFavorite={onToggleFavorite}

@@ -1,10 +1,13 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
+  type SetStateAction,
 } from "react";
 import { ExternalLink, History, RefreshCw, Star, Trash2 } from "lucide-react";
 
@@ -61,6 +64,7 @@ import type {
   HistoryRecord,
   SavedServerSnapshotProgressEvent,
   SavedServerSnapshotQueryTarget,
+  ServerDetailTarget,
   ServerQueryResult,
   ServerSnapshot,
 } from "@/lib/types";
@@ -346,7 +350,10 @@ function activeSortDirection(
   return sortState.column === columnId ? sortState.direction : "none";
 }
 
-function dedupeHistoryRows(history: HistoryRecord[]): HistoryServerRow[] {
+function dedupeHistoryRows(
+  history: HistoryRecord[],
+  previous?: ReadonlyMap<string, HistoryServerRow>,
+): HistoryServerRow[] {
   const rows: HistoryServerRow[] = [];
   const rowIndexByKey = new Map<string, number>();
   const rowKeyByServerId = new Map<string, string>();
@@ -399,6 +406,16 @@ function dedupeHistoryRows(history: HistoryRecord[]): HistoryServerRow[] {
   }
 
   return rows.map((row) => {
+    // The row and its actions depend on every record in the group, in order.
+    const cached = previous?.get(row.key);
+    if (
+      cached &&
+      row.records.length === cached.records.length &&
+      row.records.every((record, index) => record === cached.records[index])
+    ) {
+      return cached;
+    }
+
     const snapshot =
       row.latest.lastSnapshot ??
       row.records.find((record) => record.lastSnapshot)?.lastSnapshot ??
@@ -418,6 +435,24 @@ function dedupeHistoryRows(history: HistoryRecord[]): HistoryServerRow[] {
   });
 }
 
+type HistoryState = {
+  history: HistoryRecord[];
+  rows: HistoryServerRow[];
+};
+
+function updateHistory(
+  state: HistoryState,
+  update: SetStateAction<HistoryRecord[]>,
+): HistoryState {
+  const history = typeof update === "function" ? update(state.history) : update;
+  if (history === state.history) {
+    return state;
+  }
+
+  const previous = new Map(state.rows.map((row) => [row.key, row]));
+  return { history, rows: dedupeHistoryRows(history, previous) };
+}
+
 type HistoryPageProps = {
   isActive?: boolean;
 };
@@ -425,7 +460,10 @@ type HistoryPageProps = {
 export function HistoryPage({ isActive = true }: HistoryPageProps) {
   const { messages, formatDateTime } = useI18n();
   const { settings } = useAppPreferences();
-  const [history, setHistory] = useState<HistoryRecord[]>([]);
+  const [{ history, rows }, setHistory] = useReducer(updateHistory, {
+    history: [],
+    rows: [],
+  });
   const [favorites, setFavorites] = useState<Favorite[]>([]);
   const [favoriteDraft, setFavoriteDraft] = useState<FavoriteDraft | null>(null);
   const [selectedHistoryKeys, setSelectedHistoryKeys] = useState<Set<string>>(
@@ -449,10 +487,9 @@ export function HistoryPage({ isActive = true }: HistoryPageProps) {
   const [selectedDetailKey, setSelectedDetailKey] = useState<string | null>(
     null,
   );
-  const [selectedServer, setSelectedServer] = useState<ServerSnapshot | null>(
+  const [selectedServer, setSelectedServer] = useState<ServerDetailTarget | null>(
     null,
   );
-  const [loadingDetailKey, setLoadingDetailKey] = useState<string | null>(null);
   const [refreshingDetails, setRefreshingDetails] = useState(false);
   const [refreshingHistoryKeys, setRefreshingHistoryKeys] = useState<
     Set<string>
@@ -482,7 +519,6 @@ export function HistoryPage({ isActive = true }: HistoryPageProps) {
   const historyLoadedRef = useRef(false);
   const refreshRunIdRef = useRef(0);
   const refreshingDetailsRef = useRef(false);
-  const selectedDetailKeyRef = useRef<string | null>(null);
   const selectedDetailRecordIdsRef = useRef<string[]>([]);
   const historyRef = useRef<HistoryRecord[]>([]);
   const rowsRef = useRef<HistoryServerRow[]>([]);
@@ -492,7 +528,6 @@ export function HistoryPage({ isActive = true }: HistoryPageProps) {
     startWidth: number;
   } | null>(null);
 
-  const rows = useMemo(() => dedupeHistoryRows(history), [history]);
   const sortedRows = useMemo(
     () =>
       sortCurrentPage(rows, sortState, (row, column): SortValue => {
@@ -892,7 +927,6 @@ export function HistoryPage({ isActive = true }: HistoryPageProps) {
       ) {
         setDetailOpen(false);
         setSelectedDetailKey(null);
-        selectedDetailKeyRef.current = null;
         selectedDetailRecordIdsRef.current = [];
         setSelectedServer(null);
       } else {
@@ -941,33 +975,36 @@ export function HistoryPage({ isActive = true }: HistoryPageProps) {
     await refreshHistoryDetails(dedupeHistoryRows(nextHistory));
   };
 
-  const handleConnectRow = async (row: HistoryServerRow) => {
-    if (pendingConnectAddressRef.current === row.address) {
-      return;
-    }
-
-    pendingConnectAddressRef.current = row.address;
-    setPendingConnectAddress(row.address);
-    try {
-      const snapshot = await resolveHistoryRowSnapshot(row);
-      await api.connectToServer(row.address, snapshot);
-      if (snapshot) {
-        const recordIds = row.records.map((record) => record.id);
-        updateRecordsWithSnapshot(recordIds, snapshot);
-        await persistRecordsWithSnapshot(recordIds, snapshot);
+  const handleConnectRow = useCallback(
+    async (row: HistoryServerRow) => {
+      if (pendingConnectAddressRef.current === row.address) {
+        return;
       }
-      toast.success(messages.history.toasts.connectStarted(row.address));
-    } catch (connectError) {
-      const message = formatCommandError(
-        connectError,
-        messages.history.toasts.connectFailed,
-      );
-      toast.error(message);
-    } finally {
-      pendingConnectAddressRef.current = null;
-      setPendingConnectAddress(null);
-    }
-  };
+
+      pendingConnectAddressRef.current = row.address;
+      setPendingConnectAddress(row.address);
+      try {
+        const snapshot = await resolveHistoryRowSnapshot(row);
+        await api.connectToServer(row.address, snapshot);
+        if (snapshot) {
+          const recordIds = row.records.map((record) => record.id);
+          updateRecordsWithSnapshot(recordIds, snapshot);
+          await persistRecordsWithSnapshot(recordIds, snapshot);
+        }
+        toast.success(messages.history.toasts.connectStarted(row.address));
+      } catch (connectError) {
+        const message = formatCommandError(
+          connectError,
+          messages.history.toasts.connectFailed,
+        );
+        toast.error(message);
+      } finally {
+        pendingConnectAddressRef.current = null;
+        setPendingConnectAddress(null);
+      }
+    },
+    [messages.history.toasts, persistRecordsWithSnapshot, updateRecordsWithSnapshot],
+  );
 
   const handleConnectServer = async (server: ServerSnapshot) => {
     if (pendingConnectAddressRef.current === server.address) {
@@ -991,96 +1028,100 @@ export function HistoryPage({ isActive = true }: HistoryPageProps) {
     }
   };
 
-  const handleToggleFavorite = async (draft: FavoriteDraft) => {
-    const existingFavorite = favoriteByAddress.get(draft.address);
-    if (!existingFavorite) {
-      setFavoriteDraft(draft);
-      return;
-    }
-
-    if (pendingFavoriteAddressRef.current === draft.address) {
-      return;
-    }
-
-    pendingFavoriteAddressRef.current = draft.address;
-    setPendingFavoriteAddress(draft.address);
-    try {
-      await api.deleteFavorite(existingFavorite.id);
-      setFavorites((current) =>
-        current.filter((favorite) => favorite.id !== existingFavorite.id),
-      );
-      toast.success(messages.serverList.toasts.favoriteRemoved);
-    } catch (favoriteError) {
-      const message = formatCommandError(
-        favoriteError,
-        messages.serverList.toasts.favoriteRemoveFailed,
-      );
-      toast.error(message);
-    } finally {
-      pendingFavoriteAddressRef.current = null;
-      setPendingFavoriteAddress(null);
-    }
-  };
-
-  const deleteHistoryIds = async (
-    ids: string[],
-    successMessage?: string,
-  ): Promise<boolean> => {
-    const uniqueIds = [...new Set(ids)];
-    if (uniqueIds.length === 0) {
-      return false;
-    }
-
-    if (uniqueIds.some((id) => deletingIdsRef.current.has(id))) {
-      return false;
-    }
-
-    deletingIdsRef.current = new Set([...deletingIdsRef.current, ...uniqueIds]);
-    setDeletingIds(new Set(deletingIdsRef.current));
-    try {
-      await Promise.all(uniqueIds.map((id) => api.deleteHistory(id)));
-      setHistory((current) =>
-        current.filter((record) => !uniqueIds.includes(record.id)),
-      );
-      setHistoryQueryResult(null);
-      setSelectedHistoryKeys((current) => {
-        const next = new Set(current);
-        rows
-          .filter((row) =>
-            row.records.some((record) => uniqueIds.includes(record.id)),
-          )
-          .forEach((row) => next.delete(row.key));
-        return next;
-      });
-      if (
-        selectedDetailRecordIdsRef.current.some((id) => uniqueIds.includes(id))
-      ) {
-        setDetailOpen(false);
-        setSelectedDetailKey(null);
-        selectedDetailKeyRef.current = null;
-        selectedDetailRecordIdsRef.current = [];
-        setSelectedServer(null);
+  const handleToggleFavorite = useCallback(
+    async (draft: FavoriteDraft) => {
+      const existingFavorite = favoriteByAddress.get(draft.address);
+      if (!existingFavorite) {
+        setFavoriteDraft(draft);
+        return;
       }
-      setDeleteSelectionOpen(false);
-      toast.success(
-        successMessage ??
-          (uniqueIds.length > 1
-            ? messages.history.toasts.deletedMany(uniqueIds.length)
-            : messages.history.toasts.deleted),
+
+      if (pendingFavoriteAddressRef.current === draft.address) {
+        return;
+      }
+
+      pendingFavoriteAddressRef.current = draft.address;
+      setPendingFavoriteAddress(draft.address);
+      try {
+        await api.deleteFavorite(existingFavorite.id);
+        setFavorites((current) =>
+          current.filter((favorite) => favorite.id !== existingFavorite.id),
+        );
+        toast.success(messages.serverList.toasts.favoriteRemoved);
+      } catch (favoriteError) {
+        const message = formatCommandError(
+          favoriteError,
+          messages.serverList.toasts.favoriteRemoveFailed,
+        );
+        toast.error(message);
+      } finally {
+        pendingFavoriteAddressRef.current = null;
+        setPendingFavoriteAddress(null);
+      }
+    },
+    [favoriteByAddress, messages.serverList.toasts],
+  );
+
+  const deleteHistoryIds = useCallback(
+    async (
+      ids: string[],
+      successMessage?: string,
+    ): Promise<boolean> => {
+      const uniqueIds = [...new Set(ids)];
+      if (uniqueIds.length === 0) {
+        return false;
+      }
+
+      if (uniqueIds.some((id) => deletingIdsRef.current.has(id))) {
+        return false;
+      }
+
+      const affectedRows = rowsRef.current.filter((row) =>
+        row.records.some((record) => uniqueIds.includes(record.id)),
       );
-      return true;
-    } catch (deleteError) {
-      const message = formatCommandError(
-        deleteError,
-        messages.history.toasts.deleteFailed,
-      );
-      toast.error(message);
-      return false;
-    } finally {
-      uniqueIds.forEach((id) => deletingIdsRef.current.delete(id));
+      deletingIdsRef.current = new Set([...deletingIdsRef.current, ...uniqueIds]);
       setDeletingIds(new Set(deletingIdsRef.current));
-    }
-  };
+      try {
+        await Promise.all(uniqueIds.map((id) => api.deleteHistory(id)));
+        setHistory((current) =>
+          current.filter((record) => !uniqueIds.includes(record.id)),
+        );
+        setHistoryQueryResult(null);
+        setSelectedHistoryKeys((current) => {
+          const next = new Set(current);
+          affectedRows.forEach((row) => next.delete(row.key));
+          return next;
+        });
+        if (
+          selectedDetailRecordIdsRef.current.some((id) => uniqueIds.includes(id))
+        ) {
+          setDetailOpen(false);
+          setSelectedDetailKey(null);
+          selectedDetailRecordIdsRef.current = [];
+          setSelectedServer(null);
+        }
+        setDeleteSelectionOpen(false);
+        toast.success(
+          successMessage ??
+            (uniqueIds.length > 1
+              ? messages.history.toasts.deletedMany(uniqueIds.length)
+              : messages.history.toasts.deleted),
+        );
+        return true;
+      } catch (deleteError) {
+        const message = formatCommandError(
+          deleteError,
+          messages.history.toasts.deleteFailed,
+        );
+        toast.error(message);
+        return false;
+      } finally {
+        uniqueIds.forEach((id) => deletingIdsRef.current.delete(id));
+        setDeletingIds(new Set(deletingIdsRef.current));
+      }
+    },
+    [messages.history.toasts],
+  );
 
   const handleClear = async () => {
     if (clearingRef.current) {
@@ -1097,7 +1138,6 @@ export function HistoryPage({ isActive = true }: HistoryPageProps) {
       setHistoryQueryResult(null);
       setDetailOpen(false);
       setSelectedDetailKey(null);
-      selectedDetailKeyRef.current = null;
       selectedDetailRecordIdsRef.current = [];
       setSelectedServer(null);
       setClearDialogOpen(false);
@@ -1159,69 +1199,37 @@ export function HistoryPage({ isActive = true }: HistoryPageProps) {
     }
   };
 
-  const openHistoryDetails = async (row: HistoryServerRow) => {
-    if (!row.address.trim() && !row.snapshot) {
-      toast.error(messages.serverDetail.snapshotUnavailable);
-      return;
-    }
-
-    if (settings.serverDetailsDisplayMode === "window") {
-      await openServerDetailWindow({
-        address: row.address.trim() || row.snapshot?.address || "",
-        serverId: row.serverId ?? row.snapshot?.serverId ?? null,
-        fallbackName: row.name,
-        snapshot: row.snapshot,
-        historyRecordIds: row.records.map((record) => record.id),
-      }).catch((windowError) => {
-        const message = formatCommandError(
-          windowError,
-          messages.serverDetail.snapshotUnavailable,
-        );
-        toast.error(message);
-      });
-      return;
-    }
-
-    selectedDetailKeyRef.current = row.key;
-    selectedDetailRecordIdsRef.current = row.records.map((record) => record.id);
-    setSelectedDetailKey(row.key);
-    setDetailOpen(true);
-
-    if (row.snapshot) {
-      setSelectedServer(row.snapshot);
-      return;
-    }
-
-    if (!row.address.trim()) {
-      setSelectedServer(null);
-      return;
-    }
-
-    setSelectedServer(null);
-    setLoadingDetailKey(row.key);
-    try {
-      const details = await api.getServerDetails({
-        address: row.address,
-        serverId: row.serverId,
-        fallbackName: row.name,
-      });
-      if (selectedDetailKeyRef.current !== row.key) {
+  const openHistoryDetails = useCallback(
+    async (row: HistoryServerRow) => {
+      if (!row.address.trim() && !row.snapshot) {
+        toast.error(messages.serverDetail.snapshotUnavailable);
         return;
       }
-      const recordIds = row.records.map((record) => record.id);
-      updateRecordsWithSnapshot(recordIds, details.snapshot);
-      await persistRecordsWithSnapshot(recordIds, details.snapshot);
-      setSelectedServer(details.snapshot);
-    } catch (detailError) {
-      const message = formatCommandError(
-        detailError,
-        messages.serverDetail.snapshotUnavailable,
-      );
-      toast.error(message);
-    } finally {
-      setLoadingDetailKey((current) => (current === row.key ? null : current));
-    }
-  };
+
+      if (settings.serverDetailsDisplayMode === "window") {
+        await openServerDetailWindow({
+          address: row.address.trim() || row.snapshot?.address || "",
+          serverId: row.serverId ?? row.snapshot?.serverId ?? null,
+          fallbackName: row.name,
+          snapshot: row.snapshot,
+          historyRecordIds: row.records.map((record) => record.id),
+        }).catch((windowError) => {
+          const message = formatCommandError(
+            windowError,
+            messages.serverDetail.snapshotUnavailable,
+          );
+          toast.error(message);
+        });
+        return;
+      }
+
+      selectedDetailRecordIdsRef.current = row.records.map((record) => record.id);
+      setSelectedDetailKey(row.key);
+      setSelectedServer(row.snapshot ?? historySnapshotTarget(row));
+      setDetailOpen(true);
+    },
+    [messages.serverDetail.snapshotUnavailable, settings.serverDetailsDisplayMode],
+  );
 
   const applyHistorySnapshotLocally = useCallback(
     (server: ServerSnapshot) => {
@@ -1297,20 +1305,20 @@ export function HistoryPage({ isActive = true }: HistoryPageProps) {
     });
   };
 
-  const toggleSelectHistory = (
-    historyKey: string,
-    checked: boolean | "indeterminate",
-  ) => {
-    setSelectedHistoryKeys((current) => {
-      const next = new Set(current);
-      if (checked === true) {
-        next.add(historyKey);
-      } else {
-        next.delete(historyKey);
-      }
-      return next;
-    });
-  };
+  const toggleSelectHistory = useCallback(
+    (historyKey: string, checked: boolean | "indeterminate") => {
+      setSelectedHistoryKeys((current) => {
+        const next = new Set(current);
+        if (checked === true) {
+          next.add(historyKey);
+        } else {
+          next.delete(historyKey);
+        }
+        return next;
+      });
+    },
+    [],
+  );
 
   const handleDeleteSelection = async () => {
     await deleteHistoryIds(
@@ -1342,10 +1350,8 @@ export function HistoryPage({ isActive = true }: HistoryPageProps) {
     setDetailOpen(open);
     if (!open) {
       setSelectedDetailKey(null);
-      selectedDetailKeyRef.current = null;
       selectedDetailRecordIdsRef.current = [];
       setSelectedServer(null);
-      setLoadingDetailKey(null);
     }
   };
 
@@ -1558,176 +1564,27 @@ export function HistoryPage({ isActive = true }: HistoryPageProps) {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {sortedDisplayedRows.map((row) => {
-                  const isFavorite = favoriteAddresses.has(row.address);
-                  const isDeleting = row.records.some((record) =>
-                    deletingIds.has(record.id),
-                  );
-                  const isRefreshingRow =
-                    refreshingHistoryKeys.has(row.key) ||
-                    loadingDetailKey === row.key;
-                  const refreshError = historyRefreshErrors.get(row.key);
-                  const isSelected = selectedDetailKey === row.key;
-
-                  return (
-                    <TableRow
-                      key={row.key}
-                      className={cn(
-                        "h-12 cursor-pointer",
-                        isSelected && "bg-primary/5",
-                      )}
-                      aria-selected={isSelected}
-                      onClick={() => void openHistoryDetails(row)}
-                    >
-                      <TableCell
-                        className="py-1.5"
-                        onClick={(event) => event.stopPropagation()}
-                      >
-                        <Checkbox
-                          checked={selectedHistoryKeys.has(row.key)}
-                          aria-label={messages.history.actions.select(row.name)}
-                          disabled={isDeleting}
-                          onCheckedChange={(checked) =>
-                            toggleSelectHistory(row.key, checked)
-                          }
-                        />
-                      </TableCell>
-                      <TableCell className="min-w-0 py-1.5">
-                        <div className="flex min-w-0 items-center gap-2">
-                          <ServerStatusIcon
-                            snapshot={row.snapshot}
-                            isRefreshing={isRefreshingRow}
-                            error={refreshError}
-                          />
-                          <button
-                            type="button"
-                            className="min-w-0 flex-1 truncate text-left font-medium outline-offset-2 focus-visible:outline-2 focus-visible:outline-ring"
-                            title={row.name}
-                          >
-                            {row.name}
-                          </button>
-                        </div>
-                        {row.connectionCount > 1 ? (
-                          <div className="truncate pl-6 text-xs text-muted-foreground">
-                            {messages.history.groupedRecordsLabel(
-                              row.connectionCount,
-                            )}
-                          </div>
-                        ) : null}
-                      </TableCell>
-                      <TableCell
-                        className="truncate py-1.5 font-mono text-xs text-muted-foreground"
-                        title={row.address}
-                      >
-                        {row.address}
-                      </TableCell>
-                      <TableCell
-                        className="truncate py-1.5"
-                        title={row.snapshot?.map || row.latest.map}
-                      >
-                        {row.snapshot?.map || row.latest.map || "-"}
-                      </TableCell>
-                      <TableCell className="py-1.5 text-right tabular-nums">
-                        <ServerPopulation
-                          players={(row.snapshot ?? row.latest).players}
-                          maxPlayers={(row.snapshot ?? row.latest).maxPlayers}
-                        />
-                      </TableCell>
-                      <TableCell className="py-1.5 text-right tabular-nums">
-                        {row.snapshot ? (
-                          <ServerLatency
-                            pingMs={row.snapshot.pingMs}
-                            unknownLabel={messages.serverTable.pingUnknown}
-                          />
-                        ) : (
-                          "-"
-                        )}
-                      </TableCell>
-                      <TableCell className="min-w-0 py-1.5">
-                        <HistoryModeTags
-                          tags={row.snapshot?.modeTags ?? []}
-                          modeLabels={messages.serverDetail.modeLabels}
-                        />
-                      </TableCell>
-                      <TableCell className="truncate py-1.5 text-xs text-muted-foreground">
-                        {formatConnectedAt(
-                          row.latest.connectedAt,
-                          formatDateTime,
-                        )}
-                      </TableCell>
-                      <TableCell
-                        className="server-actions py-1.5 text-right"
-                        onClick={(event) => event.stopPropagation()}
-                      >
-                        <div className="flex justify-end gap-1">
-                          <Button
-                            type="button"
-                            size="icon-xs"
-                            variant="outline"
-                            aria-label={messages.history.actions.reconnect(
-                              row.name,
-                            )}
-                            disabled={pendingConnectAddress === row.address}
-                            onClick={() => void handleConnectRow(row)}
-                          >
-                            {pendingConnectAddress === row.address ? (
-                              <RefreshCw aria-hidden="true" />
-                            ) : (
-                              <ExternalLink aria-hidden="true" />
-                            )}
-                          </Button>
-                          <Button
-                            type="button"
-                            size="icon-xs"
-                            variant={isFavorite ? "secondary" : "ghost"}
-                            aria-label={
-                              isFavorite
-                                ? messages.serverTable.aria.removeFavorite(
-                                    row.name,
-                                  )
-                                : messages.history.actions.addFavorite(row.name)
-                            }
-                            disabled={pendingFavoriteAddress === row.address}
-                            onClick={() =>
-                              void handleToggleFavorite(
-                                favoriteDraftFromHistoryRow(row),
-                              )
-                            }
-                          >
-                            {pendingFavoriteAddress === row.address ? (
-                              <RefreshCw aria-hidden="true" />
-                            ) : (
-                              <Star
-                                aria-hidden="true"
-                                className={cn(isFavorite && "fill-current")}
-                              />
-                            )}
-                          </Button>
-                          <Button
-                            type="button"
-                            size="icon-xs"
-                            variant="ghost"
-                            aria-label={messages.history.actions.delete(
-                              row.name,
-                            )}
-                            disabled={isDeleting}
-                            onClick={() =>
-                              void deleteHistoryIds(
-                                row.records.map((record) => record.id),
-                              )
-                            }
-                          >
-                            {isDeleting ? (
-                              <RefreshCw aria-hidden="true" />
-                            ) : (
-                              <Trash2 aria-hidden="true" />
-                            )}
-                          </Button>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
+                {sortedDisplayedRows.map((row) => (
+                  <HistoryTableRow
+                    key={row.key}
+                    row={row}
+                    messages={messages}
+                    formatDateTime={formatDateTime}
+                    checked={selectedHistoryKeys.has(row.key)}
+                    isSelected={selectedDetailKey === row.key}
+                    isFavorite={favoriteAddresses.has(row.address)}
+                    isDeleting={row.records.some((record) => deletingIds.has(record.id))}
+                    isRefreshing={refreshingHistoryKeys.has(row.key)}
+                    refreshError={historyRefreshErrors.get(row.key)}
+                    connectPending={pendingConnectAddress === row.address}
+                    favoritePending={pendingFavoriteAddress === row.address}
+                    onSelect={toggleSelectHistory}
+                    onOpen={openHistoryDetails}
+                    onConnect={handleConnectRow}
+                    onToggleFavorite={handleToggleFavorite}
+                    onDelete={deleteHistoryIds}
+                  />
+                ))}
               </TableBody>
             </table>
           </ServerTableScrollArea>
@@ -1903,3 +1760,182 @@ export function HistoryPage({ isActive = true }: HistoryPageProps) {
     </section>
   );
 }
+
+type HistoryTableRowProps = Pick<
+  ReturnType<typeof useI18n>,
+  "messages" | "formatDateTime"
+> & {
+  row: HistoryServerRow;
+  checked: boolean;
+  isSelected: boolean;
+  isFavorite: boolean;
+  isDeleting: boolean;
+  isRefreshing: boolean;
+  refreshError?: string;
+  connectPending: boolean;
+  favoritePending: boolean;
+  onSelect: (key: string, checked: boolean | "indeterminate") => void;
+  onOpen: (row: HistoryServerRow) => void;
+  onConnect: (row: HistoryServerRow) => void;
+  onToggleFavorite: (draft: FavoriteDraft) => void;
+  onDelete: (recordIds: string[]) => void;
+};
+
+const HistoryTableRow = memo(function HistoryTableRow({
+  row,
+  messages,
+  formatDateTime,
+  checked,
+  isSelected,
+  isFavorite,
+  isDeleting,
+  isRefreshing,
+  refreshError,
+  connectPending,
+  favoritePending,
+  onSelect,
+  onOpen,
+  onConnect,
+  onToggleFavorite,
+  onDelete,
+}: HistoryTableRowProps) {
+  return (
+    <TableRow
+      className={cn("h-12 cursor-pointer", isSelected && "bg-primary/5")}
+      aria-selected={isSelected}
+      onClick={() => onOpen(row)}
+    >
+      <TableCell
+        className="py-1.5"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <Checkbox
+          checked={checked}
+          aria-label={messages.history.actions.select(row.name)}
+          disabled={isDeleting}
+          onCheckedChange={(value) => onSelect(row.key, value)}
+        />
+      </TableCell>
+      <TableCell
+        className={cn("min-w-0 py-1.5", row.connectionCount > 1 && "server-notes")}
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          <ServerStatusIcon
+            snapshot={row.snapshot}
+            isRefreshing={isRefreshing}
+            error={refreshError}
+          />
+          <button
+            type="button"
+            className="min-w-0 flex-1 truncate text-left font-medium outline-offset-2 focus-visible:outline-2 focus-visible:outline-ring"
+            title={row.name}
+          >
+            {row.name}
+          </button>
+        </div>
+        {row.connectionCount > 1 ? (
+          <div className="truncate pl-6 text-xs text-muted-foreground">
+            {messages.history.groupedRecordsLabel(row.connectionCount)}
+          </div>
+        ) : null}
+      </TableCell>
+      <TableCell
+        className="truncate py-1.5 font-mono text-xs text-muted-foreground"
+        title={row.address}
+      >
+        {row.address}
+      </TableCell>
+      <TableCell
+        className="truncate py-1.5"
+        title={row.snapshot?.map || row.latest.map}
+      >
+        {row.snapshot?.map || row.latest.map || "-"}
+      </TableCell>
+      <TableCell className="py-1.5 text-right tabular-nums">
+        <ServerPopulation
+          players={(row.snapshot ?? row.latest).players}
+          maxPlayers={(row.snapshot ?? row.latest).maxPlayers}
+        />
+      </TableCell>
+      <TableCell className="py-1.5 text-right tabular-nums">
+        {row.snapshot ? (
+          <ServerLatency
+            pingMs={row.snapshot.pingMs}
+            unknownLabel={messages.serverTable.pingUnknown}
+          />
+        ) : (
+          "-"
+        )}
+      </TableCell>
+      <TableCell className="server-mode-tags min-w-0 py-1.5">
+        <HistoryModeTags
+          tags={row.snapshot?.modeTags ?? []}
+          modeLabels={messages.serverDetail.modeLabels}
+        />
+      </TableCell>
+      <TableCell className="truncate py-1.5 text-xs text-muted-foreground">
+        {formatConnectedAt(row.latest.connectedAt, formatDateTime)}
+      </TableCell>
+      <TableCell
+        className="server-actions py-1.5 text-right"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="flex justify-end gap-1">
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="outline"
+            aria-label={messages.history.actions.reconnect(row.name)}
+            disabled={connectPending}
+            onClick={() => onConnect(row)}
+          >
+            {connectPending ? (
+              <RefreshCw aria-hidden="true" />
+            ) : (
+              <ExternalLink aria-hidden="true" />
+            )}
+          </Button>
+          <Button
+            type="button"
+            size="icon-xs"
+            variant={isFavorite ? "secondary" : "ghost"}
+            aria-label={
+              isFavorite
+                ? messages.serverTable.aria.removeFavorite(row.name)
+                : messages.history.actions.addFavorite(row.name)
+            }
+            disabled={favoritePending}
+            onClick={() =>
+              onToggleFavorite(favoriteDraftFromHistoryRow(row))
+            }
+          >
+            {favoritePending ? (
+              <RefreshCw aria-hidden="true" />
+            ) : (
+              <Star
+                aria-hidden="true"
+                className={cn(isFavorite && "fill-current")}
+              />
+            )}
+          </Button>
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost"
+            aria-label={messages.history.actions.delete(row.name)}
+            disabled={isDeleting}
+            onClick={() =>
+              onDelete(row.records.map((record) => record.id))
+            }
+          >
+            {isDeleting ? (
+              <RefreshCw aria-hidden="true" />
+            ) : (
+              <Trash2 aria-hidden="true" />
+            )}
+          </Button>
+        </div>
+      </TableCell>
+    </TableRow>
+  );
+});

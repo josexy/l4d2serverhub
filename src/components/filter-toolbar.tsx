@@ -1,5 +1,5 @@
 import { Bookmark, ChevronDown, RefreshCw, Search, Trash2 } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -51,7 +51,7 @@ type FilterToolbarProps = {
 const sortOptionValues: ServerSort[] = ["none", "playersDesc", "playersAsc"];
 const pageSizeOptions = [25, 50, 100];
 
-export function FilterToolbar({
+export const FilterToolbar = memo(function FilterToolbar({
   filters,
   sort,
   pageSize,
@@ -359,7 +359,7 @@ export function FilterToolbar({
       />
     </TooltipProvider>
   );
-}
+});
 
 function MultiSelectMenu({
   label,

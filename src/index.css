@@ -148,6 +148,8 @@
   }
   body {
     @apply bg-background text-foreground;
+    /* The body never scrolls. Avoid restyling the whole table when Radix locks scrolling. */
+    --removed-body-scroll-bar-size: 0px;
     margin: 0;
     font-size: 14px;
     line-height: 1.5;
@@ -421,6 +423,10 @@
   }
   .server-data-table [data-slot="table-row"] {
     border-color: color-mix(in srgb, var(--border) 65%, transparent);
+  }
+  /* Keep wrapping tags, notes and connection counts in layout to preserve row heights. */
+  .server-data-table tbody td:not(.server-mode-tags, .server-notes) {
+    content-visibility: auto;
   }
   .server-data-table tbody [data-slot="table-row"]:hover {
     background: color-mix(in srgb, var(--primary) 4%, var(--card));

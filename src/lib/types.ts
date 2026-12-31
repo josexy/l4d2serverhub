@@ -194,6 +194,8 @@ export interface SavedServerSnapshotQueryTarget {
   fallbackSnapshot?: ServerSnapshot | null;
 }
 
+export type ServerDetailTarget = ServerSnapshot | SavedServerSnapshotQueryTarget;
+
 export interface SavedServerSnapshotQueryParams {
   targets: SavedServerSnapshotQueryTarget[];
   page: number;

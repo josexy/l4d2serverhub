@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -85,6 +86,7 @@ import type {
   FavoriteInput,
   SavedServerSnapshotProgressEvent,
   SavedServerSnapshotQueryTarget,
+  ServerDetailTarget,
   ServerQueryResult,
   ServerSnapshot,
 } from "@/lib/types";
@@ -417,12 +419,9 @@ export function FavoritesPage({ isActive = true }: FavoritesPageProps) {
   const [selectedDetailFavoriteId, setSelectedDetailFavoriteId] = useState<
     string | null
   >(null);
-  const [selectedServer, setSelectedServer] = useState<ServerSnapshot | null>(
+  const [selectedServer, setSelectedServer] = useState<ServerDetailTarget | null>(
     null,
   );
-  const [loadingDetailFavoriteId, setLoadingDetailFavoriteId] = useState<
-    string | null
-  >(null);
   const [refreshingDetails, setRefreshingDetails] = useState(false);
   const [refreshingFavoriteIds, setRefreshingFavoriteIds] = useState<
     Set<string>
@@ -693,7 +692,6 @@ export function FavoritesPage({ isActive = true }: FavoritesPageProps) {
     setSelectedDetailFavoriteId(null);
     selectedDetailFavoriteIdRef.current = null;
     setSelectedServer(null);
-    setLoadingDetailFavoriteId(null);
   }, [selectedGroup.id]);
 
   useEffect(() => {
@@ -789,10 +787,10 @@ export function FavoritesPage({ isActive = true }: FavoritesPageProps) {
     setEditorOpen(true);
   };
 
-  const openEditDialog = (favorite: Favorite) => {
+  const openEditDialog = useCallback((favorite: Favorite) => {
     setEditingFavorite(favorite);
     setEditorOpen(true);
-  };
+  }, []);
 
   const refreshCreatedFavoriteSnapshot = async (favorite: Favorite) => {
     setRefreshingFavoriteIds((current) => new Set(current).add(favorite.id));
@@ -1527,105 +1525,74 @@ export function FavoritesPage({ isActive = true }: FavoritesPageProps) {
     };
   }, [applyFavoriteSnapshotLocally]);
 
-  const openFavoriteDetails = async (favorite: Favorite) => {
-    if (!favorite.address.trim()) {
-      toast.error(messages.serverDetail.snapshotUnavailable);
-      return;
-    }
-
-    if (settings.serverDetailsDisplayMode === "window") {
-      await openServerDetailWindow({
-        address: favorite.address,
-        serverId: favoriteServerId(favorite),
-        fallbackName: favorite.customName,
-        snapshot: favorite.lastSnapshot,
-        favoriteId: favorite.id,
-      }).catch((windowError) => {
-        const message = formatCommandError(
-          windowError,
-          messages.serverDetail.snapshotUnavailable,
-        );
-        toast.error(message);
-      });
-      return;
-    }
-
-    selectedDetailFavoriteIdRef.current = favorite.id;
-    setSelectedDetailFavoriteId(favorite.id);
-    setDetailOpen(true);
-
-    if (favorite.lastSnapshot) {
-      setSelectedServer(favorite.lastSnapshot);
-      return;
-    }
-
-    setSelectedServer(null);
-    setLoadingDetailFavoriteId(favorite.id);
-    try {
-      const details = await api.getServerDetails({
-        address: favorite.address,
-        serverId: favoriteServerId(favorite),
-        fallbackName: favorite.customName,
-      });
-      const updatedFavorite = await api.updateFavoriteSnapshot(
-        favorite.id,
-        details.snapshot,
-      );
-      if (selectedDetailFavoriteIdRef.current !== favorite.id) {
+  const openFavoriteDetails = useCallback(
+    async (favorite: Favorite) => {
+      if (!favorite.address.trim()) {
+        toast.error(messages.serverDetail.snapshotUnavailable);
         return;
       }
-      setFavorites((current) =>
-        current.map((item) =>
-          item.id === updatedFavorite.id ? updatedFavorite : item,
-        ),
-      );
-      setSelectedServer(updatedFavorite.lastSnapshot ?? details.snapshot);
-    } catch (detailError) {
-      const message = formatCommandError(
-        detailError,
-        messages.serverDetail.snapshotUnavailable,
-      );
-      toast.error(message);
-    } finally {
-      setLoadingDetailFavoriteId((current) =>
-        current === favorite.id ? null : current,
-      );
-    }
-  };
 
-  const handleConnect = async (favorite: Favorite) => {
-    if (pendingConnectAddressRef.current === favorite.address) {
-      return;
-    }
-
-    pendingConnectAddressRef.current = favorite.address;
-    setPendingConnectAddress(favorite.address);
-    try {
-      const snapshot = await resolveFavoriteSnapshot(favorite);
-      await api.connectToServer(favorite.address, snapshot);
-      if (snapshot) {
-        const updatedFavorite = await api.updateFavoriteSnapshot(
-          favorite.id,
-          snapshot,
-        );
-        setFavorites((current) =>
-          current.map((item) =>
-            item.id === updatedFavorite.id ? updatedFavorite : item,
-          ),
-        );
+      if (settings.serverDetailsDisplayMode === "window") {
+        await openServerDetailWindow({
+          address: favorite.address,
+          serverId: favoriteServerId(favorite),
+          fallbackName: favorite.customName,
+          snapshot: favorite.lastSnapshot,
+          favoriteId: favorite.id,
+        }).catch((windowError) => {
+          const message = formatCommandError(
+            windowError,
+            messages.serverDetail.snapshotUnavailable,
+          );
+          toast.error(message);
+        });
+        return;
       }
-      toast.success(messages.favorites.toasts.connectStarted(favorite.address));
-    } catch (connectError) {
-      const message = formatCommandError(
-        connectError,
-        messages.favorites.toasts.connectFailed,
-      );
-      toast.error(message);
-    } finally {
-      pendingConnectAddressRef.current = null;
-      setPendingConnectAddress(null);
-    }
-  };
+
+      selectedDetailFavoriteIdRef.current = favorite.id;
+      setSelectedDetailFavoriteId(favorite.id);
+      setSelectedServer(favorite.lastSnapshot ?? favoriteSnapshotTarget(favorite));
+      setDetailOpen(true);
+    },
+    [messages.serverDetail.snapshotUnavailable, settings.serverDetailsDisplayMode],
+  );
+
+  const handleConnect = useCallback(
+    async (favorite: Favorite) => {
+      if (pendingConnectAddressRef.current === favorite.address) {
+        return;
+      }
+
+      pendingConnectAddressRef.current = favorite.address;
+      setPendingConnectAddress(favorite.address);
+      try {
+        const snapshot = await resolveFavoriteSnapshot(favorite);
+        await api.connectToServer(favorite.address, snapshot);
+        if (snapshot) {
+          const updatedFavorite = await api.updateFavoriteSnapshot(
+            favorite.id,
+            snapshot,
+          );
+          setFavorites((current) =>
+            current.map((item) =>
+              item.id === updatedFavorite.id ? updatedFavorite : item,
+            ),
+          );
+        }
+        toast.success(messages.favorites.toasts.connectStarted(favorite.address));
+      } catch (connectError) {
+        const message = formatCommandError(
+          connectError,
+          messages.favorites.toasts.connectFailed,
+        );
+        toast.error(message);
+      } finally {
+        pendingConnectAddressRef.current = null;
+        setPendingConnectAddress(null);
+      }
+    },
+    [messages.favorites.toasts],
+  );
 
   const handleConnectServer = async (server: ServerSnapshot) => {
     if (pendingConnectAddressRef.current === server.address) {
@@ -1677,20 +1644,20 @@ export function FavoritesPage({ isActive = true }: FavoritesPageProps) {
     });
   };
 
-  const toggleSelectFavorite = (
-    favoriteId: string,
-    checked: boolean | "indeterminate",
-  ) => {
-    setSelectedFavoriteIds((current) => {
-      const next = new Set(current);
-      if (checked === true) {
-        next.add(favoriteId);
-      } else {
-        next.delete(favoriteId);
-      }
-      return next;
-    });
-  };
+  const toggleSelectFavorite = useCallback(
+    (favoriteId: string, checked: boolean | "indeterminate") => {
+      setSelectedFavoriteIds((current) => {
+        const next = new Set(current);
+        if (checked === true) {
+          next.add(favoriteId);
+        } else {
+          next.delete(favoriteId);
+        }
+        return next;
+      });
+    },
+    [],
+  );
 
   const startSidebarResize = (event: ReactPointerEvent<HTMLDivElement>) => {
     event.preventDefault();
@@ -1725,7 +1692,6 @@ export function FavoritesPage({ isActive = true }: FavoritesPageProps) {
       setSelectedDetailFavoriteId(null);
       selectedDetailFavoriteIdRef.current = null;
       setSelectedServer(null);
-      setLoadingDetailFavoriteId(null);
     }
   };
 
@@ -1735,8 +1701,7 @@ export function FavoritesPage({ isActive = true }: FavoritesPageProps) {
   const movingSelection = movingFavoriteIds.size > 0;
   const detailFavoritePending =
     selectedDetailFavoriteId !== null &&
-    (deletingFavoriteIds.has(selectedDetailFavoriteId) ||
-      loadingDetailFavoriteId === selectedDetailFavoriteId);
+    deletingFavoriteIds.has(selectedDetailFavoriteId);
   const detailIsFavorite =
     selectedServer !== null &&
     favorites.some((favorite) => favorite.address === selectedServer.address);
@@ -2139,163 +2104,22 @@ export function FavoritesPage({ isActive = true }: FavoritesPageProps) {
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {sortedDisplayedFavorites.map((favorite) => {
-                        const favoriteName = displayFavoriteName(favorite);
-                        const favoriteAddress = displayFavoriteAddress(favorite);
-                        const isDeleting = deletingFavoriteIds.has(favorite.id);
-                        const snapshot = favorite.lastSnapshot;
-                        const isRefreshingFavorite =
-                          refreshingFavoriteIds.has(favorite.id) ||
-                          loadingDetailFavoriteId === favorite.id;
-                        const refreshError = favoriteRefreshErrors.get(
-                          favorite.id,
-                        );
-
-                        return (
-                          <TableRow
-                            key={favorite.id}
-                            className="h-12 cursor-pointer"
-                            data-state={
-                              selectedFavoriteIds.has(favorite.id)
-                                ? "selected"
-                                : undefined
-                            }
-                            onClick={() => void openFavoriteDetails(favorite)}
-                          >
-                            <TableCell
-                              className="py-1.5"
-                              onClick={(event) => event.stopPropagation()}
-                            >
-                              <Checkbox
-                                checked={selectedFavoriteIds.has(favorite.id)}
-                                aria-label={messages.favorites.actions.select(
-                                  favoriteName,
-                                )}
-                                disabled={isDeleting}
-                                onCheckedChange={(checked) =>
-                                  toggleSelectFavorite(favorite.id, checked)
-                                }
-                              />
-                            </TableCell>
-                            <TableCell className="min-w-0 py-1.5">
-                              <div className="flex min-w-0 items-center gap-2">
-                                <ServerStatusIcon
-                                  snapshot={snapshot}
-                                  isRefreshing={isRefreshingFavorite}
-                                  error={refreshError}
-                                />
-                                <button
-                                  type="button"
-                                  className="min-w-0 flex-1 truncate text-left font-medium outline-offset-2 focus-visible:outline-2 focus-visible:outline-ring"
-                                  title={favoriteName}
-                                >
-                                  {favoriteName}
-                                </button>
-                              </div>
-                              {favorite.notes ? (
-                                <div className="truncate pl-6 text-xs text-muted-foreground">
-                                  {favorite.notes}
-                                </div>
-                              ) : null}
-                            </TableCell>
-                            <TableCell
-                              className="truncate py-1.5 font-mono text-xs text-muted-foreground"
-                              title={favoriteAddress}
-                            >
-                              {favoriteAddress}
-                            </TableCell>
-                            <TableCell
-                              className="truncate py-1.5"
-                              title={snapshot?.map}
-                            >
-                              {snapshot?.map || "-"}
-                            </TableCell>
-                            <TableCell className="py-1.5 text-right tabular-nums">
-                              {snapshot ? (
-                                <ServerPopulation
-                                  players={snapshot.players}
-                                  maxPlayers={snapshot.maxPlayers}
-                                />
-                              ) : (
-                                "-"
-                              )}
-                            </TableCell>
-                            <TableCell className="py-1.5 text-right tabular-nums">
-                              {snapshot ? (
-                                <ServerLatency
-                                  pingMs={snapshot.pingMs}
-                                  unknownLabel={
-                                    messages.serverTable.pingUnknown
-                                  }
-                                />
-                              ) : (
-                                "-"
-                              )}
-                            </TableCell>
-                            <TableCell className="min-w-0 py-1.5">
-                              <FavoriteModeTags
-                                tags={favoriteTags(favorite)}
-                                modeLabels={messages.serverDetail.modeLabels}
-                              />
-                            </TableCell>
-                            <TableCell className="server-actions py-1.5 text-right">
-                              <div className="flex justify-end gap-1">
-                                <Button
-                                  type="button"
-                                  size="icon-xs"
-                                  variant="outline"
-                                  aria-label={messages.favorites.actions.connect(
-                                    favoriteName,
-                                  )}
-                                  disabled={
-                                    pendingConnectAddress === favorite.address
-                                  }
-                                  onClick={(event) => {
-                                    event.stopPropagation();
-                                    void handleConnect(favorite);
-                                  }}
-                                >
-                                  {pendingConnectAddress ===
-                                  favorite.address ? (
-                                    <RefreshCw aria-hidden="true" />
-                                  ) : (
-                                    <ExternalLink aria-hidden="true" />
-                                  )}
-                                </Button>
-                                <Button
-                                  type="button"
-                                  size="icon-xs"
-                                  variant="ghost"
-                                  aria-label={messages.favorites.actions.edit(
-                                    favoriteName,
-                                  )}
-                                  onClick={(event) => {
-                                    event.stopPropagation();
-                                    openEditDialog(favorite);
-                                  }}
-                                >
-                                  <Edit aria-hidden="true" />
-                                </Button>
-                                <Button
-                                  type="button"
-                                  size="icon-xs"
-                                  variant="ghost"
-                                  aria-label={messages.favorites.actions.delete(
-                                    favoriteName,
-                                  )}
-                                  disabled={isDeleting}
-                                  onClick={(event) => {
-                                    event.stopPropagation();
-                                    setDeleteFavorite(favorite);
-                                  }}
-                                >
-                                  <Trash2 aria-hidden="true" />
-                                </Button>
-                              </div>
-                            </TableCell>
-                          </TableRow>
-                        );
-                      })}
+                      {sortedDisplayedFavorites.map((favorite) => (
+                        <FavoriteTableRow
+                          key={favorite.id}
+                          favorite={favorite}
+                          checked={selectedFavoriteIds.has(favorite.id)}
+                          isDeleting={deletingFavoriteIds.has(favorite.id)}
+                          isRefreshing={refreshingFavoriteIds.has(favorite.id)}
+                          refreshError={favoriteRefreshErrors.get(favorite.id)}
+                          connectPending={pendingConnectAddress === favorite.address}
+                          onSelect={toggleSelectFavorite}
+                          onOpen={openFavoriteDetails}
+                          onConnect={handleConnect}
+                          onEdit={openEditDialog}
+                          onDelete={setDeleteFavorite}
+                        />
+                      ))}
                     </TableBody>
                   </table>
                 </ServerTableScrollArea>
@@ -2678,3 +2502,163 @@ export function FavoritesPage({ isActive = true }: FavoritesPageProps) {
     </section>
   );
 }
+
+type FavoriteTableRowProps = {
+  favorite: Favorite;
+  checked: boolean;
+  isDeleting: boolean;
+  isRefreshing: boolean;
+  refreshError?: string;
+  connectPending: boolean;
+  onSelect: (id: string, checked: boolean | "indeterminate") => void;
+  onOpen: (favorite: Favorite) => void;
+  onConnect: (favorite: Favorite) => void;
+  onEdit: (favorite: Favorite) => void;
+  onDelete: (favorite: Favorite) => void;
+};
+
+const FavoriteTableRow = memo(function FavoriteTableRow({
+  favorite,
+  checked,
+  isDeleting,
+  isRefreshing,
+  refreshError,
+  connectPending,
+  onSelect,
+  onOpen,
+  onConnect,
+  onEdit,
+  onDelete,
+}: FavoriteTableRowProps) {
+  const { messages } = useI18n();
+  const favoriteName = displayFavoriteName(favorite);
+  const favoriteAddress = displayFavoriteAddress(favorite);
+  const snapshot = favorite.lastSnapshot;
+
+  return (
+    <TableRow
+      className="h-12 cursor-pointer"
+      data-state={checked ? "selected" : undefined}
+      onClick={() => onOpen(favorite)}
+    >
+      <TableCell
+        className="py-1.5"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <Checkbox
+          checked={checked}
+          aria-label={messages.favorites.actions.select(favoriteName)}
+          disabled={isDeleting}
+          onCheckedChange={(value) => onSelect(favorite.id, value)}
+        />
+      </TableCell>
+      <TableCell
+        className={cn("min-w-0 py-1.5", favorite.notes && "server-notes")}
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          <ServerStatusIcon
+            snapshot={snapshot}
+            isRefreshing={isRefreshing}
+            error={refreshError}
+          />
+          <button
+            type="button"
+            className="min-w-0 flex-1 truncate text-left font-medium outline-offset-2 focus-visible:outline-2 focus-visible:outline-ring"
+            title={favoriteName}
+          >
+            {favoriteName}
+          </button>
+        </div>
+        {favorite.notes ? (
+          <div className="truncate pl-6 text-xs text-muted-foreground">
+            {favorite.notes}
+          </div>
+        ) : null}
+      </TableCell>
+      <TableCell
+        className="truncate py-1.5 font-mono text-xs text-muted-foreground"
+        title={favoriteAddress}
+      >
+        {favoriteAddress}
+      </TableCell>
+      <TableCell
+        className="truncate py-1.5"
+        title={snapshot?.map}
+      >
+        {snapshot?.map || "-"}
+      </TableCell>
+      <TableCell className="py-1.5 text-right tabular-nums">
+        {snapshot ? (
+          <ServerPopulation
+            players={snapshot.players}
+            maxPlayers={snapshot.maxPlayers}
+          />
+        ) : (
+          "-"
+        )}
+      </TableCell>
+      <TableCell className="py-1.5 text-right tabular-nums">
+        {snapshot ? (
+          <ServerLatency
+            pingMs={snapshot.pingMs}
+            unknownLabel={messages.serverTable.pingUnknown}
+          />
+        ) : (
+          "-"
+        )}
+      </TableCell>
+      <TableCell className="server-mode-tags min-w-0 py-1.5">
+        <FavoriteModeTags
+          tags={favoriteTags(favorite)}
+          modeLabels={messages.serverDetail.modeLabels}
+        />
+      </TableCell>
+      <TableCell className="server-actions py-1.5 text-right">
+        <div className="flex justify-end gap-1">
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="outline"
+            aria-label={messages.favorites.actions.connect(favoriteName)}
+            disabled={connectPending}
+            onClick={(event) => {
+              event.stopPropagation();
+              onConnect(favorite);
+            }}
+          >
+            {connectPending ? (
+              <RefreshCw aria-hidden="true" />
+            ) : (
+              <ExternalLink aria-hidden="true" />
+            )}
+          </Button>
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost"
+            aria-label={messages.favorites.actions.edit(favoriteName)}
+            onClick={(event) => {
+              event.stopPropagation();
+              onEdit(favorite);
+            }}
+          >
+            <Edit aria-hidden="true" />
+          </Button>
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost"
+            aria-label={messages.favorites.actions.delete(favoriteName)}
+            disabled={isDeleting}
+            onClick={(event) => {
+              event.stopPropagation();
+              onDelete(favorite);
+            }}
+          >
+            <Trash2 aria-hidden="true" />
+          </Button>
+        </div>
+      </TableCell>
+    </TableRow>
+  );
+});

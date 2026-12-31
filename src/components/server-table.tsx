@@ -6,6 +6,7 @@ import {
   Star,
 } from "lucide-react";
 import {
+  memo,
   type PointerEvent as ReactPointerEvent,
   useEffect,
   useMemo,
@@ -39,6 +40,7 @@ import {
   type SortValue,
   type TableSortState,
 } from "@/lib/table-sorting";
+import type { Messages } from "@/lib/i18n";
 import type { ServerSnapshot } from "@/lib/types";
 
 type ServerTableProps = {
@@ -140,7 +142,7 @@ function ResizeHandle({
   );
 }
 
-export function ServerTable({
+export const ServerTable = memo(function ServerTable({
   servers,
   selectedAddress,
   favoriteAddresses,
@@ -395,152 +397,169 @@ export function ServerTable({
           </TableRow>
         </TableHeader>
         <TableBody>
-          {sortedServers.map((server) => {
-            const isFavorite = favoriteAddresses.has(server.address);
-            const isFavoritePending = pendingFavoriteAddresses.has(
-              server.address,
-            );
-            const isConnectPending = pendingConnectAddresses.has(
-              server.address,
-            );
-            const isSelected = selectedAddress === server.address;
-
-            return (
-              <TableRow
-                key={server.address}
-                className={cn(
-                  "h-12 cursor-pointer",
-                  isSelected && "bg-primary/5",
-                )}
-                aria-selected={isSelected}
-                onClick={() => onSelect(server)}
-              >
-                <TableCell>
-                  <Button
-                    type="button"
-                    size="icon-xs"
-                    variant="ghost"
-                    className={cn(
-                      "server-favorite-button",
-                      isFavorite && "is-favorite",
-                    )}
-                    aria-label={
-                      isFavoritePending
-                        ? messages.serverTable.aria.favoritePending
-                        : isFavorite
-                          ? messages.serverTable.aria.removeFavorite(
-                              server.name,
-                            )
-                          : messages.serverTable.aria.addFavorite(server.name)
-                    }
-                    disabled={isFavoritePending}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      onToggleFavorite(server);
-                    }}
-                  >
-                    {isFavoritePending ? (
-                      <RefreshCw aria-hidden="true" />
-                    ) : (
-                      <Star
-                        aria-hidden="true"
-                        className={cn(isFavorite && "fill-current")}
-                      />
-                    )}
-                  </Button>
-                </TableCell>
-                <TableCell className="min-w-0">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <ServerStatusIcon snapshot={server} />
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className="h-auto min-w-0 flex-1 justify-start gap-2 overflow-hidden px-1 py-0.5 text-left"
-                      aria-label={messages.serverTable.aria.openDetails(
-                        server.name,
-                      )}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        onSelect(server);
-                      }}
-                    >
-                      <span
-                        className="min-w-0 flex-1 truncate font-medium"
-                        title={server.name}
-                      >
-                        {server.name}
-                      </span>
-                      {server.vacSecured ? (
-                        <ShieldCheck
-                          aria-hidden="true"
-                          className="size-3.5 shrink-0 text-muted-foreground/65"
-                        />
-                      ) : null}
-                    </Button>
-                  </div>
-                </TableCell>
-                <TableCell>
-                  <div
-                    className="truncate font-mono text-xs text-muted-foreground"
-                    title={server.address}
-                  >
-                    {server.address}
-                  </div>
-                </TableCell>
-                <TableCell>
-                  <div className="truncate" title={server.map}>
-                    {server.map || "-"}
-                  </div>
-                </TableCell>
-                <TableCell className="text-right tabular-nums">
-                  <ServerPopulation
-                    players={server.players}
-                    maxPlayers={server.maxPlayers}
-                  />
-                </TableCell>
-                <TableCell className="text-right tabular-nums">
-                  <ServerLatency
-                    pingMs={server.pingMs}
-                    unknownLabel={messages.serverTable.pingUnknown}
-                  />
-                </TableCell>
-                <TableCell className="min-w-0">
-                  <ServerTags
-                    server={server}
-                    modeLabels={messages.filterToolbar.modeLabels}
-                  />
-                </TableCell>
-                <TableCell className="server-actions text-center">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="w-20 justify-center border-primary/20 text-primary hover:border-primary/40 hover:text-primary"
-                    aria-label={
-                      isConnectPending
-                        ? messages.serverTable.aria.connectPending(server.name)
-                        : messages.serverTable.aria.connect(server.name)
-                    }
-                    disabled={isConnectPending}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      onConnect(server);
-                    }}
-                  >
-                    {isConnectPending ? (
-                      <RefreshCw aria-hidden="true" className="animate-spin" />
-                    ) : (
-                      <ExternalLink aria-hidden="true" />
-                    )}
-                    <span>{messages.serverTable.columns.connect}</span>
-                  </Button>
-                </TableCell>
-              </TableRow>
-            );
-          })}
+          {sortedServers.map((server) => (
+            <ServerRow
+              key={server.address}
+              server={server}
+              messages={messages}
+              isSelected={selectedAddress === server.address}
+              isFavorite={favoriteAddresses.has(server.address)}
+              isFavoritePending={pendingFavoriteAddresses.has(server.address)}
+              isConnectPending={pendingConnectAddresses.has(server.address)}
+              onSelect={onSelect}
+              onToggleFavorite={onToggleFavorite}
+              onConnect={onConnect}
+            />
+          ))}
         </TableBody>
       </table>
     </ServerTableScrollArea>
   );
-}
+});
+
+type ServerRowProps = Pick<
+  ServerTableProps,
+  "onSelect" | "onToggleFavorite" | "onConnect"
+> & {
+  server: ServerSnapshot;
+  messages: Messages;
+  isSelected: boolean;
+  isFavorite: boolean;
+  isFavoritePending: boolean;
+  isConnectPending: boolean;
+};
+
+const ServerRow = memo(function ServerRow({
+  server,
+  messages,
+  isSelected,
+  isFavorite,
+  isFavoritePending,
+  isConnectPending,
+  onSelect,
+  onToggleFavorite,
+  onConnect,
+}: ServerRowProps) {
+  return (
+    <TableRow
+      className={cn("h-12 cursor-pointer", isSelected && "bg-primary/5")}
+      aria-selected={isSelected}
+      onClick={() => onSelect(server)}
+    >
+      <TableCell>
+        <Button
+          type="button"
+          size="icon-xs"
+          variant="ghost"
+          className={cn("server-favorite-button", isFavorite && "is-favorite")}
+          aria-label={
+            isFavoritePending
+              ? messages.serverTable.aria.favoritePending
+              : isFavorite
+                ? messages.serverTable.aria.removeFavorite(server.name)
+                : messages.serverTable.aria.addFavorite(server.name)
+          }
+          disabled={isFavoritePending}
+          onClick={(event) => {
+            event.stopPropagation();
+            onToggleFavorite(server);
+          }}
+        >
+          {isFavoritePending ? (
+            <RefreshCw aria-hidden="true" />
+          ) : (
+            <Star
+              aria-hidden="true"
+              className={cn(isFavorite && "fill-current")}
+            />
+          )}
+        </Button>
+      </TableCell>
+      <TableCell className="min-w-0">
+        <div className="flex min-w-0 items-center gap-2">
+          <ServerStatusIcon snapshot={server} />
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-auto min-w-0 flex-1 justify-start gap-2 overflow-hidden px-1 py-0.5 text-left"
+            aria-label={messages.serverTable.aria.openDetails(server.name)}
+            onClick={(event) => {
+              event.stopPropagation();
+              onSelect(server);
+            }}
+          >
+            <span
+              className="min-w-0 flex-1 truncate font-medium"
+              title={server.name}
+            >
+              {server.name}
+            </span>
+            {server.vacSecured ? (
+              <ShieldCheck
+                aria-hidden="true"
+                className="size-3.5 shrink-0 text-muted-foreground/65"
+              />
+            ) : null}
+          </Button>
+        </div>
+      </TableCell>
+      <TableCell>
+        <div
+          className="truncate font-mono text-xs text-muted-foreground"
+          title={server.address}
+        >
+          {server.address}
+        </div>
+      </TableCell>
+      <TableCell>
+        <div className="truncate" title={server.map}>
+          {server.map || "-"}
+        </div>
+      </TableCell>
+      <TableCell className="text-right tabular-nums">
+        <ServerPopulation
+          players={server.players}
+          maxPlayers={server.maxPlayers}
+        />
+      </TableCell>
+      <TableCell className="text-right tabular-nums">
+        <ServerLatency
+          pingMs={server.pingMs}
+          unknownLabel={messages.serverTable.pingUnknown}
+        />
+      </TableCell>
+      <TableCell className="server-mode-tags min-w-0">
+        <ServerTags
+          server={server}
+          modeLabels={messages.filterToolbar.modeLabels}
+        />
+      </TableCell>
+      <TableCell className="server-actions text-center">
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="w-20 justify-center border-primary/20 text-primary hover:border-primary/40 hover:text-primary"
+          aria-label={
+            isConnectPending
+              ? messages.serverTable.aria.connectPending(server.name)
+              : messages.serverTable.aria.connect(server.name)
+          }
+          disabled={isConnectPending}
+          onClick={(event) => {
+            event.stopPropagation();
+            onConnect(server);
+          }}
+        >
+          {isConnectPending ? (
+            <RefreshCw aria-hidden="true" className="animate-spin" />
+          ) : (
+            <ExternalLink aria-hidden="true" />
+          )}
+          <span>{messages.serverTable.columns.connect}</span>
+        </Button>
+      </TableCell>
+    </TableRow>
+  );
+});
