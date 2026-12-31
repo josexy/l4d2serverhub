@@ -44,7 +44,7 @@ jobs:
             os: windows-2022
             platform: windows
           - name: macOS universal
-            os: macos-14
+            os: macos-15
             platform: macos
           - name: Linux x64
             os: ubuntu-22.04
