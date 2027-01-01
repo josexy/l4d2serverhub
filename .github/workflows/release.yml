@@ -72,6 +72,8 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: ${{ needs.validate.outputs.commit }}
+          # A manual Linux rebuild also needs the workflow commit for verification.
+          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && runner.os == 'Linux' && '0' || '1' }}
           persist-credentials: false
       - name: Use rust-toolchain.toml
         run: rustc -Vv
@@ -107,6 +109,10 @@ jobs:
             curl rpm cpio squashfs-tools desktop-file-utils
           bash scripts/package/linux/tools.sh
           python3 scripts/package/linux.py --nfpm target/tools/nfpm --runtime target/tools/runtime-x86_64
+          # Build from the tag first, then use the verifier shipped with this workflow.
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            git restore --source="$GITHUB_WORKFLOW_SHA" -- scripts/package/linux/verify.sh
+          fi
           bash scripts/package/linux/verify.sh
 
       - uses: actions/upload-artifact@v7

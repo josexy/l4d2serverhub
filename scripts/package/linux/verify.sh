@@ -36,7 +36,8 @@ for dependency in libwayland-client libglvnd-egl libwayland-egl; do
 done
 dpkg-deb --extract "$candidate.deb" "$tmp/deb"
 mkdir "$tmp/rpm"
-(cd "$tmp/rpm" && rpm2cpio "$candidate.rpm" | cpio -idm --quiet)
+# nFPM may store absolute /usr paths. Extract them under the temporary root.
+(cd "$tmp/rpm" && rpm2cpio "$candidate.rpm" | cpio -idm --no-absolute-filenames --quiet)
 (cd "$tmp" && "$candidate.AppImage" --appimage-extract >/dev/null)
 test -x "$tmp/squashfs-root/AppRun"
 test -s "$tmp/squashfs-root/.DirIcon"
