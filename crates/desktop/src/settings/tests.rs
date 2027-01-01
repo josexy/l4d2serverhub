@@ -114,15 +114,46 @@ async fn missing_steam_key_test_is_inline_and_old_input_is_unsubscribed(cx: &mut
         assert!(page.error.is_none());
         assert_eq!(
             window.find("steam-key-error").label(),
-            Some(page.locale(cx).tr(
-                "请输入 Steam Web API Key。",
-                "Enter your Steam Web API key."
-            ))
+            Some(page.locale(cx).tr(Msg::EnterSteamKey))
         );
     });
     fill(cx, w, "steam-key", "new");
     frame(cx, w, |window, _| {
         assert!(window.try_find("steam-key-error").is_none())
+    });
+}
+
+#[gpui_kit::test]
+async fn saving_keeps_the_form_live_and_preserves_later_edits(cx: &mut TestAppContext) {
+    let (rt, w, settings, session) = view(cx, Settings::new).await;
+    let key = cx.update(|cx| settings.read(cx).key.clone());
+    fill(cx, w, "http-timeout", "2000");
+    let mut bounds = None;
+    frame(cx, w, |window, cx| {
+        bounds = Some(window.find("http-timeout").bounds());
+        window.click("save-settings", cx);
+    });
+    // GPUI can process more input before Tokio finishes this save.
+    frame(cx, w, |window, _| {
+        assert_eq!(window.find("save-settings").disabled(), Some(true));
+        for field in ["source", "http-timeout", "language", "appearance"] {
+            assert_ne!(window.find(field).disabled(), Some(true), "{field}");
+        }
+    });
+    fill(cx, w, "http-timeout", "2500");
+    until(&rt, cx, |cx| !session.read(cx).saving);
+    frame(cx, w, |window, cx| {
+        let field = window.find("http-timeout");
+        assert_eq!(Some(field.bounds()), bounds);
+        assert_eq!(field.value(), Some("2500"));
+        assert!(window.try_find("settings-feedback").is_none());
+        assert_eq!(session.read(cx).settings.http_timeout_ms, 2000);
+        assert_eq!(settings.read(cx).key, key);
+    });
+    click(cx, w, "reload-settings");
+    until(&rt, cx, |cx| !session.read(cx).saving);
+    frame(cx, w, |window, _| {
+        assert_eq!(window.find("http-timeout").value(), Some("2000"))
     });
 }
 
@@ -168,6 +199,7 @@ async fn steam_test_does_not_save_and_switching_back_preserves_http_and_browser_
         cx.opened_url().as_deref(),
         Some("https://steamcommunity.com/dev/apikey")
     );
+    fill(cx, w, "cache-duration", "105");
     let secret = "1ab3".repeat(8);
     fill(cx, w, "steam-key", &secret);
     click(cx, w, "test-steam");
@@ -199,20 +231,20 @@ async fn steam_test_does_not_save_and_switching_back_preserves_http_and_browser_
     choose(cx, w, "source", "up");
     click(cx, w, "save-settings");
     until(&rt, cx, |cx| !session.read(cx).saving);
-    assert!(!rt.block_on(hub.settings()).unwrap().use_a2s());
+    let saved = rt.block_on(hub.settings()).unwrap();
+    assert!(!saved.use_a2s());
+    assert_eq!(saved.steam_cache_seconds, 105);
 }
 
 #[gpui_kit::test]
 async fn settings_share_one_scroll_area_and_invalid_fields_cannot_be_saved(
     cx: &mut TestAppContext,
 ) {
-    use gpui_kit::px;
-
     let (rt, w, settings, session) = view(cx, Settings::new).await;
     frame(cx, w, |window, _| {
         let first = window.find("source").bounds();
-        assert_eq!(first.size.width, px(224.));
-        assert_eq!(first.size.height, px(32.));
+        assert_eq!(first.size.width, window.rem_size() * 14.);
+        assert_eq!(first.size.height, window.rem_size() * 2.);
         let mut bottom = first.bottom();
         for id in [
             "http-timeout",

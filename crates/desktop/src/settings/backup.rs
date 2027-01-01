@@ -55,17 +55,14 @@ fn preview(session: &Entity<Session>, text: String, w: &mut Window, cx: &mut App
         let copy = content.clone();
         let save = content.clone();
         let session = session.clone();
-        d.title(l.tr("导出数据", "Export data"))
+        d.title(l.tr(Msg::ExportData))
             .centered()
             .width(w.rem_size() * 48.)
             .child(
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child(l.tr(
-                        "查看或下载完整备份内容。",
-                        "Review or download a full backup payload.",
-                    )),
+                    .child(l.tr(Msg::BackupHelp)),
             )
             .child(
                 Textarea::new(&preview)
@@ -73,30 +70,25 @@ fn preview(session: &Entity<Session>, text: String, w: &mut Window, cx: &mut App
                     .font_family(cx.theme().mono_font_family.clone())
                     .text_xs()
                     .h((w.viewport_size().height * 0.6).min(w.rem_size() * 32.))
-                    .aria_label(l.tr("备份预览", "Backup preview")),
+                    .aria_label(l.tr(Msg::BackupPreview)),
             )
-            .when(short, |d| {
-                d.child(l.tr(
-                    "仅预览前 64 KiB，复制和另存均使用完整数据。",
-                    "Preview limited to 64 KiB. Copy and Save As include the full backup.",
-                ))
-            })
+            .when(short, |d| d.child(l.tr(Msg::PreviewLimit)))
             .footer(
                 DialogFooter::new()
                     .child(
                         Button::new("save-backup")
                             .icon(IconName::Download)
-                            .label(l.tr("下载导出", "Download export"))
+                            .label(l.tr(Msg::DownloadExport))
                             .on_click(move |_, w, cx| save_as(&session, save.clone(), w, cx)),
                     )
                     .child(
                         Button::new("copy-backup")
                             .primary()
-                            .label(l.tr("复制", "Copy"))
+                            .label(l.tr(Msg::Copy))
                             .on_click(move |_, w, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(copy.to_string()));
                                 w.push_notification(
-                                    Notification::success(l.tr("已复制备份", "Backup copied")),
+                                    Notification::success(l.tr(Msg::BackupCopied)),
                                     cx,
                                 );
                             }),
@@ -140,11 +132,7 @@ fn save_as(session: &Entity<Session>, text: SharedString, w: &mut Window, cx: &m
         };
         cx.update(|cx| match result {
             Ok(false) => {}
-            Ok(true) => alert(
-                handle,
-                Notification::success(l.tr("备份已保存", "Backup saved")),
-                cx,
-            ),
+            Ok(true) => alert(handle, Notification::success(l.tr(Msg::BackupSaved)), cx),
             Err(err) => alert(handle, Notification::error(l.error(&err)), cx),
         });
     })
@@ -173,7 +161,7 @@ pub(super) fn import(session: &Entity<Session>, w: &mut Window, cx: &mut App) {
     let input = cx.new(|cx| {
         TextareaState::new(w, cx)
             .rows(10)
-            .placeholder(l.tr("在这里粘贴备份 JSON", "Paste backup JSON here"))
+            .placeholder(l.tr(Msg::BackupPlaceholder))
     });
     let editor = cx.new(|cx: &mut Context<Import>| {
         let change = cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
@@ -195,7 +183,7 @@ pub(super) fn import(session: &Entity<Session>, w: &mut Window, cx: &mut App) {
     w.open_dialog(cx, move |dialog, w, cx| {
         let busy = editor.read(cx).busy;
         dialog
-            .title(l.tr("导入数据", "Import data"))
+            .title(l.tr(Msg::ImportData))
             .centered()
             .width(w.rem_size() * 48.)
             .overlay_closable(false)
@@ -255,10 +243,7 @@ impl Import {
             || !state.joining.is_empty()
             || !state.starring.is_empty()
         {
-            self.error = Some(l.tr(
-                "请等待其他操作完成。",
-                "Wait for the current operation to finish.",
-            ));
+            self.error = Some(l.tr(Msg::WaitForOperation));
             cx.notify();
             return;
         }
@@ -296,9 +281,7 @@ impl Import {
                                     w.close_dialog_by_id(id, cx);
                                 }
                                 w.push_notification(
-                                    Notification::success(
-                                        s.locale.tr("数据已导入", "Data imported"),
-                                    ),
+                                    Notification::success(s.locale.tr(Msg::DataImported)),
                                     cx,
                                 );
                             });
@@ -329,18 +312,12 @@ impl Render for Import {
         let l = self.session.read(cx).locale;
         let t = cx.theme();
         let confirmed = self.validated.is_some();
-        let description = l.tr(
-            "粘贴备份内容以替换当前本地数据。",
-            "Paste a backup payload to replace local data.",
-        );
-        let confirm = l.tr(
-            "我已知晓这会替换当前本地数据。",
-            "I understand this will replace the current local data.",
-        );
+        let description = l.tr(Msg::ImportHelp);
+        let confirm = l.tr(Msg::ReplaceData);
         let paste = Button::new("paste-backup")
             .small()
             .ghost()
-            .label(l.tr("从剪贴板粘贴", "Paste from clipboard"))
+            .label(l.tr(Msg::PasteClipboard))
             .disabled(self.busy)
             .on_click(cx.listener(move |this, _, w, cx| {
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
@@ -349,7 +326,7 @@ impl Render for Import {
                     this.validated = None;
                     this.error = None;
                 } else {
-                    this.error = Some(l.tr("剪贴板中没有文本。", "No text on the clipboard."));
+                    this.error = Some(l.tr(Msg::ClipboardEmpty));
                 }
                 cx.notify();
             }));
@@ -366,41 +343,59 @@ impl Render for Import {
             .border_color(t.danger.opacity(0.3))
             .on_change(cx.listener(|this, value, _, cx| this.confirm(*value, cx)));
         let editor = Textarea::new(&self.input)
-            .aria_label(l.tr("粘贴 JSON v1 备份", "Paste a JSON v1 backup"))
+            .bg(t.group_box)
+            .aria_label(l.tr(Msg::PasteBackup))
             .font_family(t.mono_font_family.clone())
             .text_xs()
             .h((w.viewport_size().height * 0.52)
                 .min(w.rem_size() * 28.)
                 .min((w.viewport_size().height - w.rem_size() * 19.).max(w.rem_size() * 6.)))
             .disabled(self.busy);
-        v_flex().gap_3().text_sm()
-            .child(h_flex().justify_between().gap_2().child(
-                div().min_w_0().text_color(t.muted_foreground).child(description)
-            ).child(paste))
+        v_flex()
+            .gap_3()
+            .text_sm()
+            .child(
+                h_flex()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_color(t.muted_foreground)
+                            .child(description),
+                    )
+                    .child(paste),
+            )
             .child(editor)
             .child(warning)
             .when_some(self.validated.as_ref(), |v, data| {
                 let groups = data.groups.len();
                 let favorites = data.favorites.len();
                 let history = data.history.len();
-                let summary = match l {
-                    Locale::Zh => format!("备份中有 {groups} 个分组、{favorites} 条收藏和 {history} 条历史记录。搜索历史和 Steam Key 会保留。"),
-                    Locale::En => format!("Groups: {groups} · Favorites: {favorites} · History: {history}. Search history and the Steam key will be kept."),
-                };
+                let summary = l.backup_summary(groups, favorites, history);
                 v.child(div().text_color(t.muted_foreground).child(summary))
             })
-            .when_some(self.error, |v, e| v.child(div().text_color(t.danger).child(e)))
+            .when_some(self.error, |v, e| {
+                v.child(div().text_color(t.danger).child(e))
+            })
             .child(
-                h_flex().justify_end().gap_2()
-                    .child(Button::new("cancel-import")
-                        .label(l.tr("取消", "Cancel"))
-                        .disabled(self.busy)
-                        .on_click(|_, w, cx| w.close_dialog(cx)))
-                    .child(Button::new("replace-data")
-                        .primary().label(l.tr("导入 JSON", "Import JSON"))
-                        .disabled(self.busy || !confirmed)
-                        .loading(self.busy)
-                        .on_click(cx.listener(|this, _, w, cx| this.replace(w, cx)))),
+                h_flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("cancel-import")
+                            .label(l.tr(Msg::Cancel))
+                            .disabled(self.busy)
+                            .on_click(|_, w, cx| w.close_dialog(cx)),
+                    )
+                    .child(
+                        Button::new("replace-data")
+                            .primary()
+                            .label(l.tr(Msg::ImportJson))
+                            .disabled(self.busy || !confirmed)
+                            .loading(self.busy)
+                            .on_click(cx.listener(|this, _, w, cx| this.replace(w, cx))),
+                    ),
             )
     }
 }
@@ -411,16 +406,13 @@ pub(super) fn confirm_clear(session: &Entity<Session>, w: &mut Window, cx: &mut 
     w.open_dialog(cx, move |d, _, _| {
         let session = session.clone();
         d.centered()
-            .title(l.tr("清空日志", "Clear logs"))
-            .child(l.tr(
-                "将清空当前日志并移除应用的归档日志。",
-                "Empty the current log and remove this app’s archived logs?",
-            ))
+            .title(l.tr(Msg::ClearLogs))
+            .child(l.tr(Msg::ConfirmClearLogs))
             .footer(
                 crate::theme::dialog_footer(l, false).child(
                     Button::new("confirm-clear-logs")
                         .danger()
-                        .label(l.tr("清理", "Clear"))
+                        .label(l.tr(Msg::Clear))
                         .on_click(move |_, w, cx| {
                             w.close_dialog(cx);
                             logs(&session, true, w, cx);
@@ -454,17 +446,7 @@ pub(super) fn logs(session: &Entity<Session>, clear: bool, w: &mut Window, cx: &
     cx.spawn(async move |cx| {
         let outcome = job.await.map_err(failed_task).and_then(|v| v);
         cx.update(|cx| match outcome {
-            Ok(Some(n)) => alert(
-                handle,
-                Notification::success(if l == Locale::Zh {
-                    format!("已清理 {n} 个日志文件")
-                } else if n == 1 {
-                    "Cleared one log file".into()
-                } else {
-                    format!("Cleared {n} log files")
-                }),
-                cx,
-            ),
+            Ok(Some(n)) => alert(handle, Notification::success(l.cleared_logs(n)), cx),
             Ok(None) => {}
             Err(err) => alert(handle, Notification::error(l.error(&err)), cx),
         });

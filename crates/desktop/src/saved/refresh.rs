@@ -36,7 +36,7 @@ impl Batch {
     }
 }
 
-struct RefreshSummary {
+struct CleanupSummary {
     saved: usize,
     skipped: usize,
     errors: usize,
@@ -44,13 +44,8 @@ struct RefreshSummary {
     failed: Vec<SavedRecord>,
 }
 
-impl RefreshSummary {
-    fn from_query(
-        query: hub_core::SavedQuery,
-        records: Vec<SavedRecord>,
-        saved: usize,
-        clean: bool,
-    ) -> Self {
+impl CleanupSummary {
+    fn from_query(query: hub_core::SavedQuery, records: Vec<SavedRecord>, saved: usize) -> Self {
         let skipped = records.len().saturating_sub(saved);
         let errors = query
             .snapshots
@@ -60,7 +55,7 @@ impl RefreshSummary {
         let mut failed = Vec::new();
         // If a row changed, recheck the whole scope again before offering
         // deletion. A count cannot identify which specific rows were skipped.
-        if clean && skipped == 0 && errors > 0 {
+        if skipped == 0 && errors > 0 {
             let candidates: HashSet<_> = query
                 .snapshots
                 .iter()
@@ -81,68 +76,14 @@ impl RefreshSummary {
         }
     }
 
-    fn message(&self, l: Locale, total: usize, clean: bool) -> String {
-        let Self {
-            saved,
-            skipped,
-            errors,
-            incomplete,
-            ..
-        } = self;
-        let result = || match total {
-            1 if *errors > 0 => "The query failed.".to_owned(),
-            1 => "The query succeeded.".to_owned(),
-            _ => format!("{errors} of {total} queries failed."),
-        };
-        if *skipped > 0 {
-            return match l {
-                Locale::Zh => format!(
-                    "已查询 {total} 个地址，失败 {errors} 个。已写入 {saved} 条，因数据变更跳过 {skipped} 条，请重新刷新。"
-                ),
-                Locale::En => format!(
-                    "{} Saved {saved} and skipped {skipped} due to changes. Refresh again.",
-                    result()
-                ),
-            };
-        }
-        if clean && *incomplete > 0 {
-            return match l {
-                Locale::Zh => {
-                    format!("有 {incomplete} 条记录无法确认。未删除任何记录，请检查网络后重试。")
-                }
-                Locale::En if *incomplete == 1 => {
-                    "Could not verify one record. Nothing was deleted. Check the network and retry."
-                        .into()
-                }
-                Locale::En => format!(
-                    "Could not verify {incomplete} records. Nothing was deleted. Check the network and retry."
-                ),
-            };
-        }
-        if clean {
-            return l
-                .tr("没有需要清理的错误项", "No failed entries to remove")
-                .into();
-        }
-        if *errors > 0 {
-            return match l {
-                Locale::Zh => format!(
-                    "已查询 {total} 个地址，失败 {errors} 个。已写入 {saved} 条快照，原记录均保留。"
-                ),
-                Locale::En if total == 1 && *saved == 1 => {
-                    "Query failed. Saved the error and kept the record.".into()
-                }
-                Locale::En => {
-                    let noun = if *saved == 1 { "snapshot" } else { "snapshots" };
-                    format!("{} Saved {saved} {noun} and kept all records.", result())
-                }
-            };
-        }
-        match l {
-            Locale::Zh => format!("已刷新 {total} 个地址"),
-            Locale::En if total == 1 => "Refreshed one address".into(),
-            Locale::En => format!("Refreshed {total} addresses"),
-        }
+    fn message(&self, l: Locale, total: usize) -> String {
+        l.cleanup_summary(
+            total,
+            self.saved,
+            self.skipped,
+            self.errors,
+            self.incomplete,
+        )
     }
 }
 
@@ -206,7 +147,6 @@ impl Saved {
         let refresh = s.hub.begin_refresh();
         let generation = s.generation;
         let core = s.hub.clone();
-        let single = only.is_some();
         let total = addresses.len();
         let checked = records.len();
         self.revision += 1;
@@ -289,7 +229,7 @@ impl Saved {
                         let saved = core
                             .save_snapshots(refresh, list, &records, &query.snapshots)
                             .await?;
-                        Ok(RefreshSummary::from_query(query, records, saved, clean))
+                        Ok(clean.then(|| CleanupSummary::from_query(query, records, saved)))
                     }))
                     .await
                     .map_err(failed_task)
@@ -306,50 +246,51 @@ impl Saved {
                     .update(cx, |t, _| t.delegate_mut().pending.clear());
                 let l = view.session.read(cx).locale;
                 match result {
-                    Ok(summary) => {
-                        if !summary.failed.is_empty() {
-                            let visible: HashSet<_> = view
-                                .rows
-                                .iter()
-                                .flat_map(|r| r.records.iter())
-                                .map(|r| &r.id)
-                                .collect();
-                            let outside = summary
-                                .failed
-                                .iter()
-                                .filter(|r| !visible.contains(&r.id))
-                                .count();
-                            view.edit(
-                                Intent::Clean {
-                                    list,
-                                    rows: summary.failed,
-                                    refresh,
-                                    checked,
-                                    outside,
-                                    incomplete: summary.incomplete,
-                                },
-                                w,
-                                cx,
-                            );
-                        } else if !single || summary.errors != 0 || summary.skipped != 0 {
-                            let message = summary.message(l, total, clean);
-                            let note = if summary.errors > 0 || summary.skipped > 0 {
-                                Notification::warning(message)
-                            } else if clean {
-                                Notification::info(message)
-                            } else {
-                                Notification::success(message)
-                            };
-                            w.push_notification(note, cx);
-                        }
-                        view.session
-                            .update(cx, |s, cx| s.reload(w.window_handle(), cx));
+                    Ok(Some(summary)) if !summary.failed.is_empty() => {
+                        let visible: HashSet<_> = view
+                            .rows
+                            .iter()
+                            .flat_map(|r| r.records.iter())
+                            .map(|r| &r.id)
+                            .collect();
+                        let outside = summary
+                            .failed
+                            .iter()
+                            .filter(|r| !visible.contains(&r.id))
+                            .count();
+                        view.edit(
+                            Intent::Clean {
+                                list,
+                                rows: summary.failed,
+                                refresh,
+                                checked,
+                                outside,
+                                incomplete: summary.incomplete,
+                            },
+                            w,
+                            cx,
+                        );
                     }
+                    Ok(Some(summary)) => {
+                        let message = summary.message(l, total);
+                        let note = if summary.errors > 0 || summary.skipped > 0 {
+                            Notification::warning(message)
+                        } else {
+                            Notification::info(message)
+                        };
+                        w.push_notification(note, cx);
+                    }
+                    // Ordinary refreshes report per-address failures in the table.
+                    Ok(None) => {}
                     Err(err) => {
                         w.push_notification(Notification::error(l.error(&err)), cx);
                         view.rebuild(false, cx);
+                        cx.notify();
+                        return;
                     }
                 }
+                view.session
+                    .update(cx, |s, cx| s.reload(w.window_handle(), cx));
                 cx.notify();
             });
         });
@@ -412,30 +353,29 @@ mod tests {
     use hub_core::{SavedQuery, history_store};
 
     #[test]
-    fn single_address_refresh_uses_singular_english() {
-        let mut summary = RefreshSummary {
+    fn cleanup_distinguishes_an_inconclusive_query_from_an_empty_result() {
+        let mut summary = CleanupSummary {
             saved: 1,
             skipped: 0,
-            errors: 0,
-            incomplete: 0,
+            errors: 1,
+            incomplete: 1,
             failed: vec![],
         };
-        assert_eq!(
-            summary.message(Locale::En, 1, false),
-            "Refreshed one address"
+        assert!(
+            summary
+                .message(Locale::En, 1)
+                .starts_with("Could not verify one record.")
         );
-        summary.errors = 1;
+        summary.incomplete = 0;
+        summary.errors = 0;
         assert_eq!(
-            summary.message(Locale::En, 1, false),
-            "Query failed. Saved the error and kept the record."
+            summary.message(Locale::En, 1),
+            Locale::En.tr(Msg::NoFailedEntries)
         );
-        summary.skipped = 1;
-        let message = summary.message(Locale::En, 1, false);
-        assert!(message.starts_with("The query failed."));
     }
 
     #[tokio::test]
-    async fn refresh_summary_counts_skipped_writes_and_excludes_incomplete_http_queries() {
+    async fn cleanup_summary_counts_skipped_writes_and_excludes_incomplete_http_queries() {
         let pool = hub_core::create_pool("sqlite::memory:").await.unwrap();
         let mut confirmed = sandbox::sample(0);
         confirmed.last_query_error = Some("Address missing from server list".into());
@@ -451,21 +391,21 @@ mod tests {
             snapshots: vec![confirmed.clone(), interrupted.clone()],
             incomplete: HashSet::from([interrupted.address.clone()]),
         };
-        let summary = RefreshSummary::from_query(query(), records.clone(), 2, true);
+        let summary = CleanupSummary::from_query(query(), records.clone(), 2);
         assert_eq!(summary.failed, records[..1]);
         assert_eq!(summary.incomplete, 1);
         for saved in [0, 1] {
-            let summary = RefreshSummary::from_query(query(), records.clone(), saved, true);
+            let summary = CleanupSummary::from_query(query(), records.clone(), saved);
             let skipped = 2 - saved;
             assert!(summary.failed.is_empty());
             assert!(
                 summary
-                    .message(Locale::Zh, 2, true)
+                    .message(Locale::Zh, 2)
                     .contains(&format!("已写入 {saved} 条，因数据变更跳过 {skipped} 条"))
             );
             assert!(
                 summary
-                    .message(Locale::En, 2, false)
+                    .message(Locale::En, 2)
                     .contains(&format!("Saved {saved} and skipped {skipped}"))
             );
         }

@@ -1,3 +1,4 @@
+use crate::locale::Msg;
 use gpui_kit::{
     App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, component::TitleBar, px, size,
 };
@@ -177,12 +178,12 @@ impl gpui_kit::Render for Failure {
                     .p_6()
                     .gap_3()
                     .items_start()
-                    .child(locale.tr("无法打开本地数据", "Could not open local data"))
+                    .child(locale.tr(Msg::LocalDataError))
                     .child(locale.error(&self.error))
                     .child(
                         Button::new("quit")
                             .primary()
-                            .label(locale.tr("退出", "Quit"))
+                            .label(locale.tr(Msg::Quit))
                             .on_click(|_, window, _| window.remove_window()),
                     ),
             )

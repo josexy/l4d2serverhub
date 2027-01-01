@@ -1,5 +1,5 @@
 //! A retained Kit select with a fixed set of localized, typed choices.
-use crate::locale::Locale;
+use crate::locale::{Locale, Msg};
 use gpui_kit::{
     App, AppContext, Context, Div, Entity, IntoElement, ParentElement, SharedString, Styled,
     Subscription, Window,
@@ -27,7 +27,7 @@ impl SearchableListItem for Choice {
     }
 }
 
-type Options<T> = &'static [(T, &'static str, &'static str)];
+type Options<T> = &'static [(T, Msg)];
 
 pub(crate) struct Picker<T: 'static> {
     options: Options<T>,
@@ -41,9 +41,9 @@ impl<T: PartialEq + Clone + 'static> Picker<T> {
         options
             .iter()
             .enumerate()
-            .map(|(ix, (_, zh, en))| Choice {
+            .map(|(ix, (_, key))| Choice {
                 ix,
-                label: l.tr(zh, en),
+                label: l.tr(*key),
             })
             .collect()
     }

@@ -1,10 +1,11 @@
 mod filters;
+mod history;
 #[cfg(test)]
 mod tests;
 
 use crate::{
     detail,
-    locale::Locale,
+    locale::{Locale, Msg},
     models::{ServerBrowserSettings, ServerQueryParams, ServerQueryResult, ServerSnapshot},
     session::{PreferencesChanged, Session, SnapshotChanged, failed_task},
     table::{self, RowAction, Servers},
@@ -40,6 +41,7 @@ pub(crate) struct Browser {
     locale: Locale,
     search: Entity<InputState>,
     table: Entity<TableState<Servers>>,
+    grid: Entity<table::TableView<Servers>>,
     params: ServerQueryParams,
     total: usize,
     displayed: (usize, usize, usize),
@@ -51,7 +53,7 @@ pub(crate) struct Browser {
     debounce: Option<Task<()>>,
     remember: Option<Task<()>>,
     preferences: Option<Task<()>>,
-    history_open: bool,
+    history: history::HistoryPopup,
     history_job: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -89,18 +91,22 @@ impl Browser {
         let params = params(&state.settings.server_browser);
         let search = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder(locale.tr("搜索服务器名称", "Search server names"))
+                .placeholder(locale.tr(Msg::SearchServers))
                 .default_value(params.filters.query.clone())
         });
         let table = cx.new(|cx| {
-            let mut servers = Servers::new(locale);
-            servers.sync(session.read(cx));
+            let servers = Servers::new(locale, session.clone());
             TableState::new(servers, window, cx)
                 .col_movable(false)
                 .col_selectable(false)
                 .loop_selection(false)
         });
+        let history = history::HistoryPopup::new(cx);
         let subscriptions = vec![
+            cx.on_focus_in(&history.focus, window, |this, _, cx| this.show_history(cx)),
+            cx.on_focus_out(&history.focus, window, |this, _, _, cx| {
+                this.hide_history(cx)
+            }),
             cx.subscribe_in(
                 &search,
                 window,
@@ -111,6 +117,7 @@ impl Browser {
                     }
                     match ev {
                         InputEvent::Change => {
+                            this.history.selected = None;
                             let value = input.value().to_string();
                             if this.params.filters.query != value {
                                 this.params.filters.query = value;
@@ -119,6 +126,10 @@ impl Browser {
                             }
                         }
                         InputEvent::PressEnter { .. } => {
+                            if this.accept_history(window, cx) {
+                                return;
+                            }
+                            this.hide_history(cx);
                             this.remember_now(cx);
                             this.query(false, cx);
                             cx.focus_view(&this.table, window);
@@ -135,12 +146,8 @@ impl Browser {
                     table.update(cx, |t, _| t.delegate_mut().keep_widths(widths));
                 }
             }),
-            cx.observe(&session, |this, session, cx| {
-                this.table.update(cx, |t, cx| {
-                    t.delegate_mut().sync(session.read(cx));
-                    cx.notify();
-                });
-                cx.notify();
+            cx.observe(&session, |this, _, cx| {
+                this.table.update(cx, |_, cx| cx.notify());
             }),
             cx.subscribe_in(
                 &session,
@@ -160,6 +167,7 @@ impl Browser {
             focus: cx.focus_handle(),
             locale,
             search,
+            grid: cx.new(|_| table::TableView::new(&table)),
             table,
             params,
             total: 0,
@@ -173,7 +181,7 @@ impl Browser {
             remember: None,
             preferences: None,
             history_job: None,
-            history_open: false,
+            history,
             _subscriptions: subscriptions,
         };
         this.query(false, cx);
@@ -187,29 +195,31 @@ impl Browser {
         cx: &mut Context<Self>,
     ) {
         let session = self.session.read(cx);
+        let translated = self.locale != session.locale;
+        if !event.network && !translated {
+            return;
+        }
         self.locale = session.locale;
-        if session.importing {
+        if session.importing || event.imported {
             self.preferences.take();
             self.remember.take();
+            self.history.open = false;
+            self.history.selected = None;
         }
         if event.imported {
-            self.preferences.take();
-            self.remember.take();
             self.params = params(&session.settings.server_browser);
         }
         self.search.update(cx, |state, cx| {
-            state.set_placeholder(
-                self.locale.tr("搜索服务器名称", "Search server names"),
-                window,
-                cx,
-            );
+            if translated {
+                state.set_placeholder(self.locale.tr(Msg::SearchServers), window, cx);
+            }
             if event.imported {
                 state.set_value(self.params.filters.query.clone(), window, cx);
             }
         });
         self.table.update(cx, |t, cx| {
             let delegate = t.delegate_mut();
-            delegate.sync(self.session.read(cx));
+            delegate.set_locale(self.locale);
             if event.network {
                 delegate.set_rows(Vec::new());
             }
@@ -261,8 +271,7 @@ impl Browser {
                         match result {
                             Ok(saved) => s.settings.server_browser = saved.server_browser,
                             Err(err) => this.notify_storage_error(
-                                this.locale
-                                    .tr("浏览偏好保存失败", "Could not save browser preferences"),
+                                this.locale.tr(Msg::BrowserSaveFailed),
                                 &err,
                                 cx,
                             ),
@@ -341,13 +350,9 @@ impl Browser {
             let _ = this.update(cx, |this, cx| {
                 this.history_job.take();
                 match result {
-                    Ok(entries) => this.session.update(cx, |s, cx| {
-                        s.searches = entries;
-                        cx.notify();
-                    }),
+                    Ok(entries) => this.session.update(cx, |s, _| s.searches = entries),
                     Err(error) => this.notify_storage_error(
-                        this.locale
-                            .tr("搜索历史更新失败", "Could not update recent searches"),
+                        this.locale.tr(Msg::HistoryUpdateFailed),
                         &error,
                         cx,
                     ),
@@ -466,32 +471,11 @@ impl Browser {
     fn empty(&self, cx: &Context<Self>) -> gpui_kit::Div {
         let l = self.locale;
         let (title, text) = if let Some(err) = &self.error {
-            (
-                l.tr(
-                    "当前页服务器加载失败。",
-                    "Could not load this page of servers.",
-                ),
-                l.error(err),
-            )
+            (l.tr(Msg::ServerPageError), l.error(err))
         } else if self.request.is_some() && self.refreshed.is_none() {
-            (
-                l.tr("正在加载服务器...", "Loading servers..."),
-                l.tr(
-                    "正在获取首份服务器列表。",
-                    "Waiting for the first server list.",
-                ),
-            )
+            (l.tr(Msg::LoadingServers), l.tr(Msg::WaitingForServers))
         } else {
-            (
-                l.tr(
-                    "当前筛选下没有服务器。",
-                    "No servers matched the current filters.",
-                ),
-                l.tr(
-                    "可以放宽筛选条件或重新刷新当前页。",
-                    "Try a broader search or refresh the current page.",
-                ),
-            )
+            (l.tr(Msg::NoMatchingServers), l.tr(Msg::BroadenSearch))
         };
         v_flex()
             .w_full()
@@ -536,11 +520,10 @@ impl Render for Browser {
             .saturating_add(count)
             .saturating_sub(1)
             .min(self.total);
-        let title = l.tr("公开服务器", "Public servers");
+        let title = l.tr(Msg::PublicServers);
         let recent = self.refreshed.map(|d| l.date_time(d));
         let summary = if start == 0 {
-            l.tr("当前页没有服务器", "No servers on this page")
-                .to_owned()
+            l.tr(Msg::EmptyPage).to_owned()
         } else {
             format!("{start}-{last} / {}", self.total)
         };
@@ -548,7 +531,10 @@ impl Render for Browser {
             .key_context("Browser")
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::inspect_selection))
-            .on_action(cx.listener(|this, _: &Find, w, cx| cx.focus_view(&this.search, w)))
+            .on_action(cx.listener(|this, _: &Find, w, cx| {
+                cx.focus_view(&this.search, w);
+                this.show_history(cx);
+            }))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.refresh(cx)))
             .child(
                 theme::heading(title)
@@ -558,7 +544,7 @@ impl Render for Browser {
                         div()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child(format!("{}{value}", l.tr("最近更新：", "Last updated ")))
+                            .child(l.last_updated(&value))
                     })),
             )
             .child(
@@ -579,10 +565,7 @@ impl Render for Browser {
                                 .px_4()
                                 .pb_2()
                                 .text_color(cx.theme().warning)
-                                .child(l.tr(
-                                    "部分分组未返回完整结果，请稍后刷新。",
-                                    "Some groups are incomplete. Refresh to try again.",
-                                )),
+                                .child(l.tr(Msg::PartialResults)),
                         )
                     })
                     .child(
@@ -595,7 +578,7 @@ impl Render for Browser {
                             .child(if count == 0 {
                                 self.empty(cx)
                             } else {
-                                table::grid(&self.table, title, cx)
+                                table::grid(&self.grid)
                             }),
                     )
                     .child(table::footer(

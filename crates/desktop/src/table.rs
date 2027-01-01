@@ -1,13 +1,18 @@
-use std::{cmp::Ordering, collections::HashSet, sync::LazyLock};
+use std::{cmp::Ordering, sync::LazyLock};
 
-use crate::{models::ServerSnapshot, shell::Locale, theme};
+use crate::{
+    locale::{Locale, Msg},
+    models::ServerSnapshot,
+    theme,
+};
 use gpui_kit::{
-    App, Context, Div, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement,
-    Pixels, SharedString, Stateful, StatefulInteractiveElement, Styled, TestSupportExt, Window,
+    App, AppContext, Context, Div, Entity, EventEmitter, InteractiveElement, IntoElement,
+    ParentElement, Pixels, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    TestSupportExt, Window,
     assets::IconName,
     base::ElementExt,
     component::{
-        ActiveTheme, Disableable, Icon, SelectionKey, Sizable,
+        ActiveTheme, Disableable, Icon, SelectionKey, Sizable, WindowExt,
         button::{Button, ButtonVariants},
         h_flex,
         progress::Progress,
@@ -34,32 +39,57 @@ pub(crate) use pagination::footer;
 // panel so dragging the groups splitter works independently of window resizing.
 // After a manual column resize, keep the user's widths instead.
 pub(crate) trait ResponsiveTable: TableDelegate {
+    fn caption(&self) -> &'static str;
     fn fit_columns(&mut self, width: Pixels, rem: Pixels) -> bool;
 }
 
-pub(crate) fn grid<D: ResponsiveTable>(
-    state: &Entity<TableState<D>>,
-    label: &'static str,
-    cx: &App,
-) -> Div {
-    let rem = cx.theme().font_size;
-    let table = DataTable::new(state)
-        .bordered(false)
-        .fixed_cols_border(false)
-        .with_size(rem * 3.)
-        .header_row_height(rem * 2.5)
-        .accessibility_label(label);
-    let state = state.clone();
-    div()
-        .size_full()
-        .child(table)
-        .on_prepaint(move |bounds, _, cx| {
-            state.update(cx, |state, cx| {
-                if state.delegate_mut().fit_columns(bounds.size.width, rem) {
-                    state.refresh(cx);
-                }
-            });
-        })
+// Keep the virtualized table in its own render boundary. A sheet animation,
+// search caret or notification can then reuse the last frame. GPUI invalidates
+// this boundary on table/child notifications, bounds changes and theme refresh.
+pub(crate) struct TableView<D: ResponsiveTable> {
+    state: Entity<TableState<D>>,
+}
+
+impl<D: ResponsiveTable> TableView<D> {
+    pub(crate) fn new(state: &Entity<TableState<D>>) -> Self {
+        Self {
+            state: state.clone(),
+        }
+    }
+}
+
+impl<D: ResponsiveTable> gpui_kit::Render for TableView<D> {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let state = &self.state;
+        let label = state.read(cx).delegate().caption();
+        let rem = cx.theme().font_size;
+        let table = DataTable::new(state)
+            .bordered(false)
+            .fixed_cols_border(false)
+            .with_size(rem * 3.)
+            .header_row_height(rem * 2.5)
+            .accessibility_label(label);
+        let state = state.clone();
+        div()
+            .size_full()
+            .child(table)
+            .on_prepaint(move |bounds, window, cx| {
+                state.update(cx, |state, cx| {
+                    if state.delegate_mut().fit_columns(bounds.size.width, rem) {
+                        state.refresh(cx);
+                        // Prepaint is too late to relayout the current frame.
+                        window.request_animation_frame();
+                    }
+                });
+            })
+    }
+}
+
+pub(crate) fn grid<D: ResponsiveTable>(view: &Entity<TableView<D>>) -> Div {
+    div().size_full().child(
+        view.clone()
+            .cached(gpui_kit::StyleRefinement::default().size_full()),
+    )
 }
 
 pub(crate) enum RowAction {
@@ -95,13 +125,13 @@ impl Field {
     fn label(self, l: Locale) -> &'static str {
         match self {
             Self::Star => "",
-            Self::Name => l.tr("服务器", "Server"),
-            Self::Address => l.tr("地址", "Address"),
-            Self::Map => l.tr("地图", "Map"),
-            Self::Players => l.tr("人数", "Players"),
-            Self::Ping => l.tr("延迟", "Ping"),
-            Self::Mode => l.tr("标签", "Tags"),
-            Self::Join => l.tr("连接", "Join"),
+            Self::Name => l.tr(Msg::Server),
+            Self::Address => l.tr(Msg::Address),
+            Self::Map => l.tr(Msg::Map),
+            Self::Players => l.tr(Msg::Players),
+            Self::Ping => l.tr(Msg::Ping),
+            Self::Mode => l.tr(Msg::Tags),
+            Self::Join => l.tr(Msg::Join),
         }
     }
     fn width(self) -> f32 {
@@ -158,7 +188,7 @@ impl Sort<Field> {
             Field::Name => row.name.clone(),
             Field::Map => row.map.clone(),
             Field::Address => row.address.clone(),
-            Field::Mode => tag_text(&tags(Some(row), &[]), locale),
+            Field::Mode => mode_label(primary_mode(Some(row), &[]), locale).to_owned(),
             _ => String::new(),
         };
         match field {
@@ -208,96 +238,45 @@ pub(crate) const MODES: [&str; 6] = [
 
 pub(crate) fn mode_label(mode: &str, l: Locale) -> &'static str {
     match mode {
-        "versus" => l.tr("对抗", "Versus"),
-        "realism" => l.tr("写实", "Realism"),
-        "coop" => l.tr("战役", "Co-op"),
-        "survival" => l.tr("生存", "Survival"),
-        "scavenge" => l.tr("清道夫", "Scavenge"),
-        _ => l.tr("未知", "Unknown"),
+        "versus" => l.tr(Msg::Versus),
+        "realism" => l.tr(Msg::Realism),
+        "coop" => l.tr(Msg::Coop),
+        "survival" => l.tr(Msg::Survival),
+        "scavenge" => l.tr(Msg::Scavenge),
+        _ => l.tr(Msg::Unknown),
     }
 }
 
-/// Preserve the same ordering and fallback in sort keys, tooltips and badges.
-pub(crate) fn tags<'a>(row: Option<&ServerSnapshot>, custom: &'a [String]) -> Vec<&'a str> {
-    let mut tags = Vec::new();
-    if let Some(row) = row {
-        tags.extend(
-            MODES
-                .into_iter()
-                .filter(|s| row.mode_tags.iter().any(|t| t.eq_ignore_ascii_case(s))),
-        );
-        if tags.is_empty() {
-            tags.push("unknown");
-        }
-    }
-    tags.extend(
-        custom
-            .iter()
-            .map(String::as_str)
-            .filter(|tag| row.is_none() || !MODES.contains(tag)),
-    );
-    tags
+/// Use the live mode first. Older favorites may also carry arbitrary server
+/// keywords alongside a saved mode, so only match exact, known mode names.
+pub(crate) fn primary_mode(row: Option<&ServerSnapshot>, saved: &[String]) -> &'static str {
+    let known = |tags: &[String]| {
+        MODES.into_iter().find(|&mode| {
+            mode != "unknown" && tags.iter().any(|t| t.trim().eq_ignore_ascii_case(mode))
+        })
+    };
+    row.and_then(|s| known(&s.mode_tags))
+        .or_else(|| known(saved))
+        .unwrap_or("unknown")
 }
 
-fn tag_label(tag: &str, l: Locale) -> &str {
-    if MODES.contains(&tag) {
-        mode_label(tag, l)
-    } else {
-        tag
-    }
-}
-
-pub(crate) fn tag_text(tags: &[&str], l: Locale) -> String {
-    tags.iter()
-        .map(|tag| tag_label(tag, l))
-        .collect::<Vec<_>>()
-        .join(" · ")
-}
-
-pub(crate) fn badge(tag: &str, l: Locale, cx: &App) -> impl IntoElement + use<> {
-    theme::mode_tag(tag, cx.theme())
+pub(crate) fn badge(mode: &str, l: Locale, cx: &App) -> impl IntoElement + use<> {
+    theme::mode_tag(mode, cx.theme())
         .min_w_0()
         .max_w_full()
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .child(tag_label(tag, l).to_owned()),
-        )
+        .child(div().min_w_0().truncate().child(mode_label(mode, l)))
 }
 
-pub(crate) fn tag_cell(id: &str, tags: &[&str], l: Locale, cx: &App) -> impl IntoElement + use<> {
-    if tags.is_empty() {
-        return div()
-            .text_color(cx.theme().muted_foreground)
-            .child("—")
-            .into_any_element();
-    }
-    let full = tag_text(tags, l);
-    // Virtualized rows have a fixed height. Show two badges and keep the
-    // entire list available on hover even after the user narrows the column.
+pub(crate) fn tag_cell(id: &str, mode: &str, l: Locale, cx: &App) -> impl IntoElement + use<> {
+    let label = mode_label(mode, l);
     h_flex()
         .id(format!("tags-{id}"))
+        .test_support()
+        .role(gpui_kit::Role::Group)
+        .aria_label(label)
         .w_full()
-        .gap_1()
-        .child(
-            v_flex()
-                .min_w_0()
-                .items_start()
-                .gap_0p5()
-                .children(tags.iter().take(2).map(|tag| badge(tag, l, cx))),
-        )
-        .when(tags.len() > 2, |v| {
-            v.child(
-                div()
-                    .flex_shrink_0()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!("+{}", tags.len() - 2)),
-            )
-        })
-        .tooltip(move |w, cx| Tooltip::new(full.clone()).max_w_96().build(w, cx))
-        .into_any_element()
+        .child(badge(mode, l, cx))
+        .tooltip(cell_tooltip(label.into()))
 }
 
 pub(crate) fn sort_button(id: String, label: &'static str, icon: IconName, cx: &App) -> Button {
@@ -313,7 +292,7 @@ pub(crate) fn sort_button(id: String, label: &'static str, icon: IconName, cx: &
         } else {
             t.primary
         })
-        .child(div().text_size(rems(0.6875)).child(label))
+        .child(div().text_xs().child(label))
         .child(
             Icon::new(icon)
                 .xsmall()
@@ -337,13 +316,11 @@ pub(crate) struct Servers {
     locale: Locale,
     widths: Vec<Pixels>,
     column_unit: Pixels,
-    pub(crate) favorites: HashSet<String>,
-    joining: HashSet<String>,
-    starring: HashSet<String>,
+    session: Entity<crate::session::Session>,
 }
 
 impl Servers {
-    pub(crate) fn new(locale: Locale) -> Self {
+    pub(crate) fn new(locale: Locale, session: Entity<crate::session::Session>) -> Self {
         Self {
             rows: vec![],
             order: vec![],
@@ -351,23 +328,13 @@ impl Servers {
             locale,
             widths: vec![],
             column_unit: Pixels::default(),
-            favorites: HashSet::new(),
-            joining: HashSet::new(),
-            starring: HashSet::new(),
+            session,
         }
     }
-    pub(crate) fn sync(&mut self, state: &crate::session::Session) {
-        self.favorites = state
-            .library
-            .favorites
-            .iter()
-            .map(|f| f.address.clone())
-            .collect();
-        self.joining.clone_from(&state.joining);
-        self.starring.clone_from(&state.starring);
-        if self.locale != state.locale {
-            self.locale = state.locale;
-            self.order = self.sort.order(&self.rows, self.locale);
+    pub(crate) fn set_locale(&mut self, locale: Locale) {
+        self.locale = locale;
+        if matches!(self.sort.0, Some((Field::Mode, _))) {
+            self.order = self.sort.order(&self.rows, locale);
         }
     }
     pub(crate) fn replace(&mut self, row: &ServerSnapshot) {
@@ -392,6 +359,10 @@ impl Servers {
 }
 
 impl ResponsiveTable for Servers {
+    fn caption(&self) -> &'static str {
+        self.locale.tr(Msg::PublicServers)
+    }
+
     fn fit_columns(&mut self, width: Pixels, rem: Pixels) -> bool {
         let unit = (width / FIELDS.into_iter().map(Field::width).sum::<f32>()).max(rem);
         if !self.widths.is_empty() || self.column_unit == unit {
@@ -453,7 +424,7 @@ impl TableDelegate for Servers {
             return h_flex()
                 .w_full()
                 .justify_center()
-                .text_size(rems(0.6875))
+                .text_xs()
                 .child(label)
                 .into_any_element();
         }
@@ -481,7 +452,7 @@ impl TableDelegate for Servers {
         let address = self.row(ix).address.clone();
         div()
             .id(format!("row-{address}"))
-            .text_size(rems(0.8125))
+            .text_sm()
             .on_click(cx.listener(move |_, click: &gpui_kit::ClickEvent, _, cx| {
                 if click.click_count() == 1 {
                     cx.emit(RowAction::Open(address.clone()))
@@ -501,11 +472,12 @@ impl TableDelegate for Servers {
         let id = &row.address;
         let content = match FIELDS[col_ix] {
             Field::Star => {
-                let favorite = self.favorites.contains(id);
+                let state = self.session.read(cx);
+                let favorite = state.library.favorite(id).is_some();
                 let label = if favorite {
-                    l.tr("取消收藏", "Remove favorite")
+                    l.tr(Msg::RemoveFavorite)
                 } else {
-                    l.tr("收藏…", "Add favorite…")
+                    l.tr(Msg::ChooseFavoriteGroup)
                 };
                 let address = id.clone();
                 h_flex()
@@ -513,7 +485,9 @@ impl TableDelegate for Servers {
                     .justify_center()
                     .child(
                         Button::new(format!("star-{id}"))
-                            .disabled(self.starring.contains(id))
+                            .disabled(
+                                state.importing || state.editing || state.starring.contains(id),
+                            )
                             .ghost()
                             .small()
                             .icon(
@@ -547,7 +521,7 @@ impl TableDelegate for Servers {
                     view.child(
                         div()
                             .id(format!("vac-{id}"))
-                            .tooltip(|window, cx| Tooltip::new("VAC").build(window, cx))
+                            .tooltip(cell_tooltip("VAC".into()))
                             .child(
                                 Icon::new(IconName::ShieldCheck)
                                     .small()
@@ -564,23 +538,25 @@ impl TableDelegate for Servers {
             .into_any_element(),
             Field::Players => population(row, cx).into_any_element(),
             Field::Ping => latency(row.ping_ms, l, cx).into_any_element(),
-            Field::Mode => tag_cell(id, &tags(Some(row), &[]), l, cx).into_any_element(),
+            Field::Mode => tag_cell(id, primary_mode(Some(row), &[]), l, cx).into_any_element(),
             Field::Join => {
+                let state = self.session.read(cx);
+                let joining = state.joining.contains(id);
                 let address = id.clone();
-                let label = l.tr("连接", "Join");
+                let label = l.tr(Msg::Join);
                 h_flex()
                     .size_full()
                     .justify_center()
                     .child(
                         Button::new(format!("join-{id}"))
-                            .disabled(self.joining.contains(id))
-                            .loading(self.joining.contains(id))
+                            .disabled(joining || state.importing)
+                            .loading(joining)
                             .primary()
                             .outline()
                             .small()
                             .w_20()
                             .h_7()
-                            .when(!self.joining.contains(id), |b| {
+                            .when(!joining, |b| {
                                 b.bg(cx.theme().group_box)
                                     .border_color(cx.theme().primary.opacity(0.2))
                             })
@@ -601,21 +577,38 @@ impl TableDelegate for Servers {
     }
 }
 
-pub(crate) fn truncated(id: String, text: &str) -> impl IntoElement + use<> {
-    let full = SharedString::from(text.to_owned());
+// The delay can expire after the click opened a modal. Check at display
+// time, even when the underlying row came from a cached frame.
+fn cell_tooltip(text: SharedString) -> impl Fn(&mut Window, &mut App) -> gpui_kit::AnyView {
+    move |window, cx| {
+        if window.has_active_sheet(cx) || window.has_active_dialog(cx) {
+            return cx.new(|_| gpui_kit::EmptyView).into();
+        }
+        Tooltip::new(text.clone()).max_w_96().build(window, cx)
+    }
+}
+
+pub(crate) fn text_cell(
+    id: String,
+    text: SharedString,
+) -> impl IntoElement + StatefulInteractiveElement {
     div()
         .id(id)
         .test_support()
         .flex_1()
         .min_w_0()
         .truncate()
-        .child(full.clone())
-        .tooltip(move |window, cx| Tooltip::new(full.clone()).max_w_96().build(window, cx))
+        .child(text)
+}
+
+pub(crate) fn truncated(id: String, text: &str) -> impl IntoElement + use<> {
+    let full = SharedString::from(text.to_owned());
+    text_cell(id, full.clone()).tooltip(cell_tooltip(full))
 }
 
 pub(crate) fn snapshot_error(row: &ServerSnapshot, l: Locale) -> Option<String> {
     let reason = hub_core::errors::query_error_summary(row.last_query_error.as_deref()?);
-    let label = l.tr("查询失败", "Query failed");
+    let label = l.tr(Msg::QueryFailed);
     Some(if reason.is_empty() {
         label.to_owned()
     } else {
@@ -633,7 +626,7 @@ pub(crate) fn status(
     let error = row.and_then(|r| snapshot_error(r, l));
     let (icon, color, label): (_, _, SharedString) = match (row, error) {
         (_, error) if refreshing => {
-            let label = l.tr("刷新中", "Refreshing");
+            let label = l.tr(Msg::Refreshing);
             let text = match error {
                 Some(reason) => format!("{label} · {reason}").into(),
                 None => label.into(),
@@ -644,30 +637,24 @@ pub(crate) fn status(
         (None, _) => (
             IconName::CircleQuestionMark,
             t.muted_foreground,
-            l.tr("未知", "Unknown").into(),
+            l.tr(Msg::Unknown).into(),
         ),
-        (Some(r), _) if r.max_players > 0 && r.players >= r.max_players => (
-            IconName::CirclePause,
-            t.warning,
-            l.tr("满员", "Full").into(),
-        ),
+        (Some(r), _) if r.max_players > 0 && r.players >= r.max_players => {
+            (IconName::CirclePause, t.warning, l.tr(Msg::Full).into())
+        }
         (Some(r), _) if r.players == 0 => (
             IconName::CircleMinus,
             t.muted_foreground,
-            l.tr("空服", "Empty").into(),
+            l.tr(Msg::Empty).into(),
         ),
-        _ => (
-            IconName::CircleCheck,
-            t.success,
-            l.tr("开放", "Open").into(),
-        ),
+        _ => (IconName::CircleCheck, t.success, l.tr(Msg::Open).into()),
     };
     div()
         .id("status")
         .test_support()
         .role(gpui_kit::Role::Image)
         .aria_label(label.clone())
-        .tooltip(move |window, cx| Tooltip::new(label.clone()).max_w_96().build(window, cx))
+        .tooltip(cell_tooltip(label))
         .size_4()
         .flex_shrink_0()
         .child(Icon::new(icon).size_4().text_color(color))
@@ -734,14 +721,9 @@ pub(crate) fn latency(ms: Option<u32>, l: Locale, cx: &App) -> impl IntoElement 
                         .bg(if bar <= active { color } else { t.border })
                 })),
         )
-        .child(ms.map_or_else(|| l.tr("未知", "Unknown").into(), |v| v.to_string()))
+        .child(ms.map_or_else(|| l.tr(Msg::Unknown).into(), |v| v.to_string()))
         .when(ms.is_some(), |h| {
-            h.child(
-                div()
-                    .text_size(rems(0.6875))
-                    .text_color(t.muted_foreground)
-                    .child("ms"),
-            )
+            h.child(div().text_xs().text_color(t.muted_foreground).child("ms"))
         })
 }
 
@@ -773,7 +755,7 @@ mod tests {
     }
 
     #[test]
-    fn mode_badges_keep_the_display_order_and_all_custom_labels() {
+    fn one_localized_mode_uses_display_priority_then_falls_back_to_saved_tags() {
         let mut row = sample(0);
         row.mode_tags = vec![
             "COOP".into(),
@@ -781,14 +763,20 @@ mod tests {
             "coop".into(),
             "custom".into(),
         ];
-        let custom = vec!["coop".into(), "好友".into()];
-        let displayed = tags(Some(&row), &custom);
-        assert_eq!(displayed, ["versus", "coop", "好友"]);
-        assert_eq!(tag_text(&displayed, Locale::Zh), "对抗 · 战役 · 好友");
-        assert_eq!(tag_text(&tags(None, &custom), Locale::En), "Co-op · 好友");
-        row.mode_tags.clear();
-        assert_eq!(tags(Some(&row), &[]), ["unknown"]);
-        assert!(tags(None, &[]).is_empty());
+        let saved = vec!["gravity".into(), " COOP ".into(), "secure".into()];
+        assert_eq!(
+            mode_label(primary_mode(Some(&row), &saved), Locale::Zh),
+            "对抗"
+        );
+        row.mode_tags = vec![
+            "unknown".into(),
+            "increased_maxplayers".into(),
+            "!buy".into(),
+        ];
+        assert_eq!(primary_mode(Some(&row), &saved), "coop");
+        assert_eq!(mode_label(primary_mode(None, &saved), Locale::En), "Co-op");
+        assert_eq!(primary_mode(Some(&row), &["!buy".into()]), "unknown");
+        assert_eq!(mode_label(primary_mode(None, &[]), Locale::Zh), "未知");
     }
 
     #[test]

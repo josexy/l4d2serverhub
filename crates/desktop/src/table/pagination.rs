@@ -1,4 +1,4 @@
-use crate::locale::Locale;
+use crate::locale::{Locale, Msg};
 use gpui_kit::{
     App, Div, IntoElement, ParentElement, Styled, Window,
     assets::IconName,
@@ -26,10 +26,7 @@ pub(crate) fn footer(
         PaginationState::new(page, total).on_change(move |page, w, cx| change(&page, w, cx));
     let page = state.current_page();
     let last = state.total_pages();
-    let summary = match l {
-        Locale::Zh => format!("第 {page}/{last} 页"),
-        Locale::En => format!("Page {page} of {last}"),
-    };
+    let summary = l.page(page, last);
     let arrow = |id, icon: IconName, label: &'static str, target: Option<usize>| {
         let state = state.clone();
         Button::new(id)
@@ -49,20 +46,20 @@ pub(crate) fn footer(
         items.push(PaginationItem::Page(1));
     }
     let controls = Pagination::new("pagination", state.clone())
-        .accessibility_label(l.tr("分页", "Pagination"))
+        .accessibility_label(l.tr(Msg::Pagination))
         .flex()
         .items_center()
         .gap_1()
         .child(arrow(
             "first",
             IconName::ChevronsLeft,
-            l.tr("首页", "First page"),
+            l.tr(Msg::FirstPage),
             state.previous_page().map(|_| 1),
         ))
         .child(arrow(
             "prev",
             IconName::ChevronLeft,
-            l.tr("上一页", "Previous page"),
+            l.tr(Msg::PreviousPage),
             state.previous_page(),
         ))
         .children(items.into_iter().map(|item| {
@@ -89,7 +86,7 @@ pub(crate) fn footer(
                     .ghost()
                     .size_7()
                     .icon(IconName::Ellipsis)
-                    .accessibility_label(l.tr("更多页", "More pages"))
+                    .accessibility_label(l.tr(Msg::MorePages))
                     .dropdown_menu(move |mut menu, _, _| {
                         // As in Kit, bound the menu to the nearest 100 hidden pages.
                         let skip = if range.end <= page {
@@ -112,13 +109,13 @@ pub(crate) fn footer(
         .child(arrow(
             "next",
             IconName::ChevronRight,
-            l.tr("下一页", "Next page"),
+            l.tr(Msg::NextPage),
             state.next_page(),
         ))
         .child(arrow(
             "last",
             IconName::ChevronsRight,
-            l.tr("末页", "Last page"),
+            l.tr(Msg::LastPage),
             state.next_page().map(|_| last),
         ));
     h_flex()

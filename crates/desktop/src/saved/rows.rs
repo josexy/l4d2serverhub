@@ -64,8 +64,8 @@ impl Row {
             .map(|s| (s.players, s.max_players))
             .or(self.population)
     }
-    pub fn tags(&self, l: Locale) -> String {
-        table::tag_text(&table::tags(self.snapshot(), &self.tags), l)
+    pub fn mode(&self) -> &'static str {
+        table::primary_mode(self.snapshot(), &self.tags)
     }
     pub fn matches(&self, query: &str, locale: Locale) -> bool {
         query.is_empty()
@@ -74,10 +74,14 @@ impl Row {
                 &self.target.address,
                 self.map(),
                 &self.notes,
-                &self.tags(locale),
+                table::mode_label(self.mode(), locale),
             ]
             .iter()
             .any(|s| s.to_lowercase().contains(query))
+            || self
+                .tags
+                .iter()
+                .any(|tag| tag.to_lowercase().contains(query))
     }
     pub fn apply(&mut self, snapshot: &ServerSnapshot) {
         if snapshot.validate_for(&self.target.address).is_ok() {
@@ -177,7 +181,7 @@ impl ColumnId {
                     Self::Name => r.name().to_owned(),
                     Self::Address => r.target.address.clone(),
                     Self::Map => r.map().to_owned(),
-                    Self::Tags => r.tags(l),
+                    Self::Tags => table::mode_label(r.mode(), l).to_owned(),
                     _ => String::new(),
                 };
                 rows.sort_by(|a, b| {

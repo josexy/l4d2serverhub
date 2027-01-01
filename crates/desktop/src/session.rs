@@ -1,4 +1,7 @@
-use crate::{locale::Locale, models::*};
+use crate::{
+    locale::{Locale, Msg},
+    models::*,
+};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Context, Entity, EventEmitter, Task, Window,
     component::{WindowExt, notification::Notification},
@@ -58,15 +61,52 @@ impl EventEmitter<LibraryChanged> for Session {}
 impl EventEmitter<JoinStarted> for Session {}
 impl EventEmitter<SnapshotChanged> for Session {}
 
+#[derive(Default, Clone, Copy)]
+pub(crate) struct RecordCounts {
+    pub(crate) total: usize,
+    pub(crate) errors: usize,
+}
+
+impl RecordCounts {
+    fn record(&mut self, snapshot: Option<&ServerSnapshot>) {
+        self.total += 1;
+        self.errors += usize::from(snapshot.is_some_and(|row| row.last_query_error.is_some()));
+    }
+}
+
 pub(crate) struct Library {
     pub(crate) groups: Vec<FavoriteGroup>,
     pub(crate) favorites: Vec<Favorite>,
+    favorite_index: HashMap<String, usize>,
+    group_counts: HashMap<String, RecordCounts>,
+    pub(crate) history_counts: RecordCounts,
     pub(crate) history: Vec<HistoryRecord>,
 }
 
 impl From<BackupPayload> for Library {
     fn from(data: BackupPayload) -> Self {
+        // Build once per library load, off the render path. Prefer the default
+        // group when the same address is saved in more than one group.
+        let mut favorite_index = HashMap::new();
+        let mut group_counts = HashMap::<String, RecordCounts>::new();
+        for (ix, favorite) in data.favorites.iter().enumerate() {
+            group_counts
+                .entry(favorite.group_id.clone())
+                .or_default()
+                .record(favorite.last_snapshot.as_ref());
+            let entry = favorite_index.entry(favorite.address.clone()).or_insert(ix);
+            if favorite.group_id == "default" {
+                *entry = ix;
+            }
+        }
+        let mut history_counts = RecordCounts::default();
+        for record in &data.history {
+            history_counts.record(record.last_snapshot.as_ref());
+        }
         Self {
+            favorite_index,
+            group_counts,
+            history_counts,
             groups: data.groups,
             favorites: data.favorites,
             history: data.history,
@@ -79,11 +119,14 @@ impl Library {
         Ok(export_data(hub.pool()).await?.into())
     }
 
+    pub(crate) fn group_counts(&self, id: &str) -> RecordCounts {
+        self.group_counts.get(id).copied().unwrap_or_default()
+    }
+
     pub(crate) fn favorite(&self, address: &str) -> Option<&Favorite> {
-        self.favorites
-            .iter()
-            .filter(|f| f.address == address)
-            .min_by_key(|f| f.group_id != "default")
+        self.favorite_index
+            .get(address)
+            .map(|&ix| &self.favorites[ix])
     }
 }
 
@@ -201,14 +244,18 @@ impl Session {
             || previous.http_timeout_ms != settings.http_timeout_ms
             || previous.a2s_timeout_ms != settings.a2s_timeout_ms
             || previous.server_details_query_mode != settings.server_details_query_mode;
-        self.locale = Locale::from_preference(&settings.language);
+        let locale = Locale::from_preference(&settings.language);
+        let appearance = self.locale != locale || previous.theme != settings.theme;
+        self.locale = locale;
         self.settings = settings;
         if network {
             self.cancel_pending_joins();
             self.generation += 1;
             self.refresh_nonce();
         }
-        cx.emit(PreferencesChanged { network, imported });
+        if network || appearance {
+            cx.emit(PreferencesChanged { network, imported });
+        }
         cx.notify();
     }
 
@@ -315,10 +362,7 @@ impl Session {
                         }
                         _ => {
                             window.push_notification(
-                                Notification::error(state.locale.tr(
-                                    "无法取得服务器快照，请先刷新。",
-                                    "Could not obtain a server snapshot. Refresh and retry.",
-                                )),
+                                Notification::error(state.locale.tr(Msg::MissingSnapshot)),
                                 cx,
                             );
                         }
@@ -364,23 +408,17 @@ impl Session {
                     this.dispatches += 1;
                 }
                 let message = match outcome {
-                    Ok(ConnectOutcome::HistoryFailed) => Notification::warning(l.tr(
-                        "连接已派发，但无法写入历史。",
-                        "Connection dispatched. Could not save history.",
-                    )),
+                    Ok(ConnectOutcome::HistoryFailed) => {
+                        Notification::warning(l.tr(Msg::HistoryWriteFailed))
+                    }
                     Ok(result) => {
                         if result == ConnectOutcome::Recorded {
                             this.reload(handle, cx);
                         }
                         if sandbox {
-                            Notification::info(format!(
-                                "{} {address}",
-                                l.tr("模拟连接", "Simulated join")
-                            ))
+                            Notification::info(format!("{} {address}", l.tr(Msg::SimulatedJoin)))
                         } else {
-                            Notification::success(
-                                l.tr("已向 Steam 发送连接请求", "Connection sent to Steam"),
-                            )
+                            Notification::success(l.tr(Msg::JoinSent))
                         }
                     }
                     Err(err) => Notification::error(l.error(&err)),

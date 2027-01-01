@@ -1,7 +1,7 @@
 use super::*;
 use crate::models::{CustomRuleBlock, CustomRulePriority, ServerCustomRules, ServerSort};
 use gpui_kit::{
-    App, SharedString, StatefulInteractiveElement, TestSupportExt,
+    App, SharedString,
     component::{
         Selectable,
         badge::Badge,
@@ -11,7 +11,6 @@ use gpui_kit::{
         menu::{DropdownMenu, PopupMenuItem},
         popover::Popover,
         radio::RadioGroup,
-        scroll::ScrollableElement,
         tab::TabBar,
     },
     rems,
@@ -45,25 +44,12 @@ impl Browser {
         let compact = width < window.rem_size() * 55.;
         let stacked = width < window.rem_size() * 69.;
         let busy = self.request.is_some();
-        let label = l.tr("搜索服务器名称", "Search server names");
         let count = rule_count(&self.params.filters.custom_rules);
-        let mut rules_label = l.tr("自定义筛选规则", "Custom filter rules").to_owned();
+        let mut rules_label = l.tr(Msg::CustomRules).to_owned();
         if count > 0 {
             rules_label.push_str(&format!(" ({count})"));
         }
-        let search = h_flex().flex_1().min_w_0().gap_1().child(
-            div().flex_1().min_w_0().child(
-                Input::new(&self.search)
-                    .id("search")
-                    .h_9()
-                    .aria_label(label)
-                    .bg(cx.theme().muted.opacity(0.7))
-                    .border_color(cx.theme().transparent)
-                    .prefix(Icon::new(IconName::Search).text_color(cx.theme().muted_foreground))
-                    .suffix(self.history_picker(cx))
-                    .cleanable(true),
-            ),
-        );
+        let search = self.search_field(window, cx);
         let controls = h_flex()
             .gap_2()
             .child(
@@ -98,9 +84,9 @@ impl Browser {
                     .when(stacked, |b| b.ml_auto())
                     .primary()
                     .icon(IconName::RefreshCw)
-                    .when(!compact, |b| b.label(l.tr("刷新", "Refresh")))
-                    .accessibility_label(l.tr("刷新", "Refresh"))
-                    .tooltip(l.tr("刷新 (F5)", "Refresh (F5)"))
+                    .when(!compact, |b| b.label(l.tr(Msg::Refresh)))
+                    .accessibility_label(l.tr(Msg::Refresh))
+                    .tooltip(l.tr(Msg::RefreshShortcut))
                     .loading(busy)
                     .disabled(busy)
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
@@ -115,99 +101,12 @@ impl Browser {
         bar.flex_shrink_0().p_4().gap_2()
     }
 
-    fn history_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let l = self.locale;
-        let label = l.tr("搜索历史", "Recent searches");
-        let entries = &self.session.read(cx).searches;
-        let heading = if entries.is_empty() {
-            l.tr("暂无搜索记录", "No recent searches")
-        } else {
-            label
-        };
-        let mut list = v_flex().w_72().gap_1().child(
-            div()
-                .id("recent-heading")
-                .test_support()
-                .role(gpui_kit::Role::Heading)
-                .aria_label(heading)
-                .px_2()
-                .py_1()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(heading),
-        );
-        for record in entries {
-            let value = record.query.clone();
-            let query = value.clone();
-            let id = record.id.clone();
-            let delete_value = value.clone();
-            let delete_label = if l == Locale::Zh {
-                format!("删除搜索“{value}”")
-            } else {
-                format!("Delete search “{value}”")
-            };
-            list = list.child(
-                h_flex()
-                    .gap_1()
-                    .child(
-                        Button::new(format!("use-{id}"))
-                            .ghost()
-                            .small()
-                            .flex_1()
-                            .min_w_0()
-                            .justify_start()
-                            .accessibility_label(value.clone())
-                            .tooltip(value.clone())
-                            .child(div().truncate().child(query.clone()))
-                            .on_click(cx.listener(move |this, _, w, cx| {
-                                this.history_open = false;
-                                this.params.filters.query = query.clone();
-                                this.search
-                                    .update(cx, |s, cx| s.set_value(query.clone(), w, cx));
-                                this.changed(false, cx);
-                                this.remember_now(cx);
-                                cx.focus_view(&this.search, w);
-                            })),
-                    )
-                    .child(
-                        Button::new(format!("forget-{id}"))
-                            .ghost()
-                            .small()
-                            .icon(IconName::Trash)
-                            .accessibility_label(delete_label)
-                            .disabled(self.history_job.is_some())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if this.params.filters.query.trim() == delete_value {
-                                    this.remember.take();
-                                }
-                                this.update_history(None, Some(id.clone()), cx);
-                            })),
-                    ),
-            );
-        }
-        Popover::new("history-menu")
-            .trigger(
-                Button::new("recent")
-                    .small()
-                    .ghost()
-                    .icon(IconName::RotateCcwClock)
-                    .tooltip(label)
-                    .accessibility_label(label),
-            )
-            .open(self.history_open)
-            .on_open_change(cx.listener(|this, v, _, cx| {
-                this.history_open = *v;
-                cx.notify();
-            }))
-            .child(div().max_h(rems(18.)).child(list).overflow_y_scrollbar())
-    }
-
     fn sort_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let l = self.locale;
         let choices = [
-            (ServerSort::None, l.tr("默认顺序", "Default order")),
-            (ServerSort::PlayersDesc, l.tr("人多在前", "Most players")),
-            (ServerSort::PlayersAsc, l.tr("人少在前", "Fewest players")),
+            (ServerSort::None, l.tr(Msg::DefaultOrder)),
+            (ServerSort::PlayersDesc, l.tr(Msg::MostPlayers)),
+            (ServerSort::PlayersAsc, l.tr(Msg::FewestPlayers)),
         ];
         let active = self.params.sort.clone();
         let label = choices.iter().find(|(kind, _)| kind == &active).unwrap().1;
@@ -237,22 +136,15 @@ impl Browser {
         let current = self.params.page_size;
         let weak = cx.weak_entity();
         let l = self.locale;
-        let label = move |n| {
-            if l == Locale::Zh {
-                format!("{n} 行")
-            } else {
-                format!("{n} rows")
-            }
-        };
         Button::new("page-size")
-            .label(label(current))
+            .label(l.page_size(current))
             .min_w_20()
             .dropdown_caret(true)
             .dropdown_menu(move |mut menu, _, _| {
                 for size in ServerBrowserSettings::PAGE_SIZES {
                     let owner = weak.clone();
                     menu = menu.item(
-                        PopupMenuItem::new(label(size))
+                        PopupMenuItem::new(l.page_size(size))
                             .checked(size == current)
                             .on_click(move |_, _, cx| {
                                 let _ = owner.update(cx, |this, cx| {
@@ -270,10 +162,10 @@ impl Browser {
         let l = self.locale;
         let f = &self.params.filters;
         let (id, label) = match category {
-            Category::Players => ("filter-players", l.tr("人数", "Players")),
-            Category::Maps => ("filter-maps", l.tr("地图", "Map")),
-            Category::Modes => ("filter-modes", l.tr("模式", "Mode")),
-            Category::All => ("filter", l.tr("筛选", "Filters")),
+            Category::Players => ("filter-players", l.tr(Msg::Players)),
+            Category::Maps => ("filter-maps", l.tr(Msg::Map)),
+            Category::Modes => ("filter-modes", l.tr(Msg::Mode)),
+            Category::All => ("filter", l.tr(Msg::Filters)),
         };
         let all = category == Category::All;
         let mut count = 0;
@@ -281,18 +173,18 @@ impl Browser {
         for (group, header, controls) in [
             (
                 Category::Players,
-                l.tr("人数", "Players"),
+                l.tr(Msg::Players),
                 [
-                    ("online", l.tr("在服", "Occupied"), f.show_online),
-                    ("empty", l.tr("空服", "Empty"), f.show_empty),
+                    ("online", l.tr(Msg::Occupied), f.show_online),
+                    ("empty", l.tr(Msg::Empty), f.show_empty),
                 ],
             ),
             (
                 Category::Maps,
-                l.tr("地图", "Map"),
+                l.tr(Msg::Map),
                 [
-                    ("official", l.tr("官图", "Official"), f.show_official),
-                    ("community", l.tr("三方图", "Community"), f.show_third),
+                    ("official", l.tr(Msg::Official), f.show_official),
+                    ("community", l.tr(Msg::Community), f.show_third),
                 ],
             ),
         ] {
@@ -340,7 +232,7 @@ impl Browser {
                         div()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child(l.tr("模式", "Mode")),
+                            .child(l.tr(Msg::Mode)),
                     )
                 })
                 .child(
@@ -367,7 +259,7 @@ impl Browser {
             Button::new(format!("reset-{id}"))
                 .ghost()
                 .small()
-                .label(l.tr("重置", "Reset"))
+                .label(l.tr(Msg::Reset))
                 .disabled(count == 0)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let f = &mut this.params.filters;
@@ -421,7 +313,7 @@ impl Browser {
             };
             let submit = commit.clone();
             dialog
-                .title(l.tr("自定义筛选规则", "Custom filter rules"))
+                .title(l.tr(Msg::CustomRules))
                 .centered()
                 .width(window.rem_size() * 33.)
                 .child(editor.clone())
@@ -433,7 +325,7 @@ impl Browser {
                     crate::theme::dialog_footer(l, false).child(
                         Button::new("apply-rules")
                             .primary()
-                            .label(l.tr("应用规则", "Apply rules"))
+                            .label(l.tr(Msg::ApplyRules))
                             .on_click(move |_, w, cx| {
                                 commit(cx);
                                 w.close_dialog(cx);
@@ -496,23 +388,14 @@ impl Render for Rules {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let l = self.locale;
         let i = self.tab * 2;
-        let ip = l.tr(
-            "IP 和端口范围，每行一条",
-            "IP and port ranges, one per line",
-        );
-        let text = l.tr(
-            "服务器名称或正则表达式，每行一条",
-            "Server name or regular expression, one per line",
-        );
+        let ip = l.tr(Msg::AddressRulesHelp);
+        let text = l.tr(Msg::NameRulesHelp);
         v_flex()
             .gap_3()
             .text_sm()
             .child(
                 RadioGroup::horizontal("priority")
-                    .children([
-                        l.tr("白名单优先", "Allowlist first"),
-                        l.tr("黑名单优先", "Blocklist first"),
-                    ])
+                    .children([l.tr(Msg::AllowlistFirst), l.tr(Msg::BlocklistFirst)])
                     .selected_index(Some(usize::from(
                         self.priority == CustomRulePriority::Blacklist,
                     )))
@@ -528,7 +411,7 @@ impl Render for Rules {
             .child(
                 TabBar::new("rule-list")
                     .segmented()
-                    .children([l.tr("白名单", "Allowlist"), l.tr("黑名单", "Blocklist")])
+                    .children([l.tr(Msg::Allowlist), l.tr(Msg::Blocklist)])
                     .selected_index(self.tab)
                     .on_click(cx.listener(|this, ix, _, cx| {
                         this.tab = *ix;
@@ -545,7 +428,12 @@ impl Render for Rules {
                             .text_color(cx.theme().muted_foreground)
                             .child("192.0.2.1:27015,27020-27030"),
                     )
-                    .child(Textarea::new(&self.fields[i]).aria_label(ip).h(rems(5.5))),
+                    .child(
+                        Textarea::new(&self.fields[i])
+                            .bg(cx.theme().group_box)
+                            .aria_label(ip)
+                            .h(rems(5.5)),
+                    ),
             )
             .child(
                 v_flex()
@@ -559,6 +447,7 @@ impl Render for Rules {
                     )
                     .child(
                         Textarea::new(&self.fields[i + 1])
+                            .bg(cx.theme().group_box)
                             .aria_label(text)
                             .h(rems(5.5)),
                     ),
@@ -568,7 +457,7 @@ impl Render for Rules {
                     Button::new("clear-rules")
                         .ghost()
                         .small()
-                        .label(l.tr("清空规则", "Clear rules"))
+                        .label(l.tr(Msg::ClearRules))
                         .on_click(cx.listener(|this, _, w, cx| {
                             this.priority = CustomRulePriority::Blacklist;
                             for field in &this.fields {

@@ -63,8 +63,8 @@ To connect to a server, you need a working Steam and Left 4 Dead 2 installation 
 
 ## Quick start
 
-1. Open **Servers** and search or filter the public list.
-2. Click a server name to inspect its details, or click **Connect** to open it through Steam.
+1. Open **Servers** and click the search field or press Ctrl+F (Cmd+F on macOS) to see recent searches. Use ↑ and ↓ to pick one, Enter to search, or Esc to close the list.
+2. Click a server row to view its details, or click **Join** to connect through Steam.
 3. Click the star to save a server. Use **Favorites** to organize groups, add an address manually, and edit notes or tags.
 4. Use **History** to return to previously connected servers.
 5. Open **Settings** to configure language, query methods, timeouts, proxy, and backups. The icon below **About** cycles through system, light, and dark themes.

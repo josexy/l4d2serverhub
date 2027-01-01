@@ -19,14 +19,14 @@ impl ColumnId {
     fn label(self, l: Locale) -> &'static str {
         match self {
             Select => "",
-            Name => l.tr("服务器", "Server"),
-            Address => l.tr("地址", "Address"),
-            Map => l.tr("地图", "Map"),
-            Players => l.tr("人数", "Players"),
-            Ping => l.tr("延迟", "Ping"),
-            Tags => l.tr("标签", "Tags"),
-            Connected => l.tr("连接时间", "Connected"),
-            Count => l.tr("次数", "Joins"),
+            Name => l.tr(Msg::Server),
+            Address => l.tr(Msg::Address),
+            Map => l.tr(Msg::Map),
+            Players => l.tr(Msg::Players),
+            Ping => l.tr(Msg::Ping),
+            Tags => l.tr(Msg::Tags),
+            Connected => l.tr(Msg::Connected),
+            Count => l.tr(Msg::JoinCount),
             Actions => "",
         }
     }
@@ -99,38 +99,26 @@ impl Grid {
         let (icon, title, help) = if self.filtered {
             (
                 IconName::Search,
-                l.tr("没有匹配的记录", "No matching records"),
-                l.tr(
-                    "请尝试其他名称、地址或标签。",
-                    "Try another name, address or tag.",
-                ),
+                l.tr(Msg::NoMatches),
+                l.tr(Msg::TryAnotherSearch),
             )
         } else if self.list == SavedList::History {
             (
                 IconName::RotateCcwClock,
-                l.tr("还没有历史记录", "No history yet"),
-                l.tr(
-                    "从服务器列表发起的连接会显示在这里。",
-                    "Connections launched from the server list will appear here.",
-                ),
+                l.tr(Msg::NoHistory),
+                l.tr(Msg::HistoryHelp),
             )
         } else if self.session.read(cx).library.favorites.is_empty() {
             (
                 IconName::Star,
-                l.tr("还没有收藏", "No favorites yet"),
-                l.tr(
-                    "把常用服务器保存在这里，方便快速访问。",
-                    "Save servers here for quick access.",
-                ),
+                l.tr(Msg::NoFavorites),
+                l.tr(Msg::FavoritesHelp),
             )
         } else {
             (
                 IconName::Star,
-                l.tr("该分组还没有收藏", "No favorites in this group"),
-                l.tr(
-                    "添加收藏，或切换到其他分组。",
-                    "Add a favorite or choose another group.",
-                ),
+                l.tr(Msg::EmptyGroup),
+                l.tr(Msg::EmptyGroupHelp),
             )
         };
         let t = cx.theme();
@@ -150,12 +138,7 @@ impl Grid {
                             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                             .child(title),
                     )
-                    .child(
-                        div()
-                            .text_size(rems(0.8125))
-                            .text_color(t.muted_foreground)
-                            .child(help),
-                    ),
+                    .child(div().text_sm().text_color(t.muted_foreground).child(help)),
             )
     }
     fn actions(&self, row: &Row, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
@@ -168,7 +151,7 @@ impl Grid {
             (
                 "join",
                 IconName::ExternalLink,
-                l.tr("连接", "Join"),
+                l.tr(Msg::Join),
                 Action::Join(row.id.clone()),
                 state.joining.contains(&row.target.address) || state.importing,
             ),
@@ -176,7 +159,7 @@ impl Grid {
                 (
                     "edit",
                     IconName::SquarePen,
-                    l.tr("编辑收藏…", "Edit favorite…"),
+                    l.tr(Msg::EditFavoriteAction),
                     Action::Edit(row.id.clone()),
                     busy,
                 )
@@ -189,9 +172,9 @@ impl Grid {
                         IconName::Star
                     },
                     if starred {
-                        l.tr("取消收藏", "Remove favorite")
+                        l.tr(Msg::RemoveFavorite)
                     } else {
-                        l.tr("收藏…", "Add favorite…")
+                        l.tr(Msg::ChooseFavoriteGroup)
                     },
                     Action::Star(row.id.clone()),
                     busy || state.starring.contains(&row.target.address),
@@ -200,7 +183,7 @@ impl Grid {
             (
                 "delete",
                 IconName::Trash,
-                l.tr("删除…", "Delete…"),
+                l.tr(Msg::DeleteAction),
                 Action::Delete(row.id.clone()),
                 busy,
             ),
@@ -233,6 +216,14 @@ impl Grid {
 }
 
 impl table::ResponsiveTable for Grid {
+    fn caption(&self) -> &'static str {
+        if self.list == SavedList::Favorites {
+            self.locale.tr(Msg::Favorites)
+        } else {
+            self.locale.tr(Msg::History)
+        }
+    }
+
     fn fit_columns(&mut self, width: Pixels, rem: Pixels) -> bool {
         let total: f32 = self.columns().iter().map(|col| col.width(self.list)).sum();
         let unit = (width / total).max(rem);
@@ -298,7 +289,7 @@ impl TableDelegate for Grid {
                     .filter(|row| self.chosen.contains(&row.id))
                     .count();
                 let total = self.rows.len();
-                let title = l.tr("选择当前页", "Select this page");
+                let title = l.tr(Msg::SelectPage);
                 h_flex()
                     .w_full()
                     .justify_center()
@@ -319,7 +310,7 @@ impl TableDelegate for Grid {
             Actions => h_flex()
                 .w_full()
                 .justify_center()
-                .text_size(gpui_kit::rems(0.6875))
+                .text_xs()
                 .child(label)
                 .into_any_element(),
             _ => table::sort_button(
@@ -346,7 +337,7 @@ impl TableDelegate for Grid {
         let id = row.id.clone();
         div()
             .id(format!("saved-{id}"))
-            .text_size(gpui_kit::rems(0.8125))
+            .text_sm()
             .when(self.chosen.contains(&id), |r| r.bg(cx.theme().table_active))
             .on_click(cx.listener(move |_, click: &ClickEvent, _, cx| {
                 if click.click_count() == 1 {
@@ -376,7 +367,7 @@ impl TableDelegate for Grid {
                     .child(
                         Checkbox::new(format!("check-{id}"))
                             .checked(self.chosen.contains(id))
-                            .accessibility_label(format!("{} {address}", l.tr("选择", "Select")))
+                            .accessibility_label(format!("{} {address}", l.tr(Msg::Select)))
                             .on_change(cx.listener(move |_, value, _, cx| {
                                 cx.stop_propagation();
                                 cx.emit(Action::Check(key.clone(), *value));
@@ -386,7 +377,7 @@ impl TableDelegate for Grid {
             }
             Name => {
                 let detail = if self.list == SavedList::History && row.count > 1 {
-                    Some(format!("{} {}", row.count, l.tr("次连接", "connections")))
+                    Some(l.connections(row.count))
                 } else {
                     (!row.notes.is_empty()).then(|| row.notes.clone())
                 };
@@ -433,7 +424,7 @@ impl TableDelegate for Grid {
                     .into_any_element(),
             },
             Ping => table::latency(snap.and_then(|s| s.ping_ms), l, cx).into_any_element(),
-            Tags => table::tag_cell(id, &table::tags(snap, &row.tags), l, cx).into_any_element(),
+            Tags => table::tag_cell(id, row.mode(), l, cx).into_any_element(),
             Count => div().child(row.count.to_string()).into_any_element(),
             Connected => {
                 let date = row.connected.map_or_else(|| "—".into(), |t| l.date_time(t));

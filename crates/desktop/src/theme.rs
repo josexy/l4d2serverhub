@@ -1,4 +1,5 @@
 //! Shared theme colors and styles for the shell and server lists.
+use crate::locale::Msg;
 use gpui_kit::{
     App, Div, FontWeight, Hsla, ParentElement, SharedString, Styled,
     assets::IconName,
@@ -38,6 +39,8 @@ fn palette(mode: ThemeMode) -> Rc<ThemeConfig> {
     }
     .into();
     config.mode = mode;
+    // Kit uses this as the rem for controls, virtual rows and panel geometry.
+    config.font_size = Some(17.);
     config.radius = Some(8);
     config.radius_lg = Some(12);
     let c = &mut config.colors;
@@ -83,6 +86,20 @@ fn palette(mode: ThemeMode) -> Rc<ThemeConfig> {
     Rc::new(config)
 }
 
+// Geist covers Latin only. Prefer a screen UI face for Chinese on Windows
+// before DirectWrite falls back to the rest of the system font collection.
+#[cfg(windows)]
+pub(crate) fn ui_font(cx: &App) -> gpui_kit::Font {
+    static FALLBACK: std::sync::LazyLock<gpui_kit::FontFallbacks> =
+        std::sync::LazyLock::new(|| {
+            gpui_kit::FontFallbacks::from_fonts(vec!["Microsoft YaHei UI".into()])
+        });
+    gpui_kit::Font {
+        fallbacks: Some(FALLBACK.clone()),
+        ..gpui_kit::font(cx.theme().font_family.clone())
+    }
+}
+
 pub(crate) fn favorite(t: &Theme) -> Hsla {
     rgb(if t.is_dark() { 0xe5be6b } else { 0xb07b20 }).into()
 }
@@ -115,7 +132,7 @@ pub(crate) fn mode_tag(mode: &str, t: &Theme) -> Tag {
         .py_0()
         .px_2()
         .h(rems(1.25))
-        .text_size(rems(0.6875))
+        .text_xs()
         .rounded(t.radius * 0.75)
 }
 
@@ -145,7 +162,7 @@ pub(crate) fn meta(text: String, cx: &App) -> Div {
         .border_1()
         .border_color(t.border)
         .text_color(t.muted_foreground)
-        .text_size(rems(0.6875))
+        .text_xs()
         .font_weight(FontWeight::SEMIBOLD)
         .child(text)
 }
@@ -177,7 +194,7 @@ pub(crate) fn section_icon(icon: IconName, cx: &App) -> Div {
 }
 
 pub(crate) fn dialog_footer(l: crate::locale::Locale, busy: bool) -> DialogFooter {
-    let cancel = l.tr("取消", "Cancel");
+    let cancel = l.tr(Msg::Cancel);
     // Kit's DialogClose fills its parent. Give it one button slot so the
     // cancel action doesn't stretch across the whole dialog.
     DialogFooter::new().child(div().w_20().h_8().child(
@@ -198,9 +215,12 @@ mod tests {
             (theme.light_theme.clone(), 0x187b59, 0xffffff),
         ] {
             theme.apply_config(&config);
+            assert_eq!(theme.font_size, gpui_kit::px(17.));
             assert_eq!(theme.primary, Hsla::from(rgb(primary)));
             assert_eq!(theme.tokens.button_primary.color, theme.primary);
             assert_eq!(theme.tokens.table.color, Hsla::from(rgb(panel)));
+            assert_eq!(theme.group_box, Hsla::from(rgb(panel)));
+            assert_ne!(theme.group_box, theme.background);
             assert_eq!(theme.title_bar, theme.sidebar);
         }
     }

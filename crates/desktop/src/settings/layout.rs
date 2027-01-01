@@ -5,7 +5,7 @@ use gpui_kit::{
     component::checkbox::Checkbox,
 };
 
-// At the default 16px rem the label column is 220px and the gutter is 20px.
+// Pair the label width with the gutter used by the offset actions below.
 fn setting(
     label: &'static str,
     description: &'static str,
@@ -15,7 +15,7 @@ fn setting(
 ) -> Div {
     let labels = v_flex()
         .min_w_0()
-        .when(!stacked, |v| v.w(rems(13.75)).flex_shrink_0())
+        .when(!stacked, |v| v.w(rems(16.5)).flex_shrink_0())
         .child(
             div()
                 .text_sm()
@@ -25,8 +25,8 @@ fn setting(
         )
         .child(
             div()
-                .text_xs()
-                .line_height(rems(1.))
+                .text_size(rems(0.8125))
+                .line_height(rems(1.125))
                 .text_color(cx.theme().muted_foreground)
                 .child(description),
         );
@@ -88,9 +88,12 @@ impl Settings {
                         .id(id)
                         .aria_label(label)
                         .when(id == "steam-key", |input| input.mask_toggle())
-                        .disabled(locked)
+                        .disabled(
+                            locked
+                                || (id == "steam-key" && self.operation == Some(Operation::Save)),
+                        )
                         .when(error.is_some(), |v| v.border_color(cx.theme().danger))
-                        .bg(cx.theme().transparent),
+                        .bg(cx.theme().group_box),
                 )
                 .when_some(error, |v, message| {
                     v.child(
@@ -105,43 +108,37 @@ impl Settings {
                     )
                 })
         };
-        let source = l.tr("服务器列表来源", "Server list source");
-        let http = l.tr("HTTP 超时", "HTTP timeout");
-        let udp = l.tr("A2S UDP 超时", "A2S UDP timeout");
-        let method = l.tr("详情查询方式", "Details query method");
-        let display = l.tr("详情显示方式", "Details display");
-        let proxy = l.tr("HTTP 代理", "HTTP proxy");
-        let mut fields = v_flex().gap_5().flex_shrink_0().child(setting(
+        let source = l.tr(Msg::ListSource);
+        let http = l.tr(Msg::HttpTimeout);
+        let udp = l.tr(Msg::A2sTimeout);
+        let method = l.tr(Msg::DetailQuery);
+        let display = l.tr(Msg::DetailDisplay);
+        let proxy = l.tr(Msg::HttpProxy);
+        let mut fields = v_flex().gap_3().flex_shrink_0().child(setting(
             source,
             if steam {
-                l.tr(
-                    "仅访问 Steam，失败时不切换来源。",
-                    "Fetch the list directly from Steam. No third-party fallback.",
-                )
+                l.tr(Msg::SteamSourceHelp)
             } else {
-                l.tr(
-                    "使用现有公共服务器列表，无需 Key。",
-                    "Use the public server list without a key.",
-                )
+                l.tr(Msg::PublicSourceHelp)
             },
             self.source.control("source", source, locked, cx),
             stacked,
             cx,
         ));
         if steam {
-            let cache = l.tr("列表缓存时间（秒）", "List cache (seconds)");
-            let link = l.tr("申请 Key", "Get a key");
-            let key_input = input("steam-key", "Steam Web API Key", &self.key, self.key_error);
+            let cache = l.tr(Msg::CacheDuration);
+            let link = l.tr(Msg::RequestKey);
+            let key_input = input("steam-key", l.tr(Msg::SteamKey), &self.key, self.key_error);
             let test = Button::new("test-steam")
                 .small()
                 .h_7()
                 .label(if self.testing.is_some() {
-                    l.tr("正在测试…", "Testing…")
+                    l.tr(Msg::Testing)
                 } else {
-                    l.tr("测试连接", "Test connection")
+                    l.tr(Msg::TestConnection)
                 })
                 .loading(self.testing.is_some())
-                .disabled(locked)
+                .disabled(self.locked(cx))
                 .on_click(cx.listener(|this, _, w, cx| this.test_key(w, cx)));
             let register =
                 crate::shell::external_link("register-key", STEAM_REGISTER, link, link, cx);
@@ -152,21 +149,15 @@ impl Settings {
                 .child(h_flex().gap_2().flex_wrap().child(test).child(register));
             fields = fields
                 .child(setting(
-                    "Steam Web API Key",
-                    l.tr(
-                        "存入系统凭据库，不随备份导出。",
-                        "Saved in your system credential store and excluded from backups.",
-                    ),
+                    l.tr(Msg::SteamKey),
+                    l.tr(Msg::KeyStorageHelp),
                     key,
                     stacked,
                     cx,
                 ))
                 .child(setting(
                     cache,
-                    l.tr(
-                        "手动刷新会跳过缓存。",
-                        "Search and page through cached results. Refresh always requests a new list.",
-                    ),
+                    l.tr(Msg::CacheHelp),
                     input("cache-duration", cache, &self.cache, values.cache.err()),
                     stacked,
                     cx,
@@ -175,20 +166,14 @@ impl Settings {
         fields
             .child(setting(
                 http,
-                l.tr(
-                    "上游 HTTP 请求允许使用的毫秒数。",
-                    "Milliseconds allowed for upstream HTTP requests.",
-                ),
+                l.tr(Msg::HttpTimeoutHelp),
                 input("http-timeout", http, &self.http, values.http.err()),
                 stacked,
                 cx,
             ))
             .child(setting(
                 udp,
-                l.tr(
-                    "直接 A2S UDP 请求允许使用的毫秒数。",
-                    "Milliseconds allowed for direct A2S UDP requests.",
-                ),
+                l.tr(Msg::A2sTimeoutHelp),
                 input("a2s-timeout", udp, &self.udp, values.udp.err()),
                 stacked,
                 cx,
@@ -196,15 +181,9 @@ impl Settings {
             .child(setting(
                 method,
                 if steam {
-                    l.tr(
-                        "详情、收藏和历史均使用 A2S UDP。",
-                        "Details, favorites and history use direct A2S UDP queries.",
-                    )
+                    l.tr(Msg::SteamQueryHelp)
                 } else {
-                    l.tr(
-                        "A2S UDP 查询服务器详情更快，且不使用 HTTP 代理。",
-                        "A2S UDP is faster for server details and does not use the HTTP proxy.",
-                    )
+                    l.tr(Msg::DetailQueryHelp)
                 },
                 self.query
                     .control("query-mode", method, steam || locked, cx),
@@ -213,27 +192,21 @@ impl Settings {
             ))
             .child(setting(
                 display,
-                l.tr(
-                    "选择在右侧面板或独立窗口中打开服务器详情。",
-                    "Choose whether server details open in the side panel or separate windows.",
-                ),
+                l.tr(Msg::DetailDisplayHelp),
                 self.display.control("display-mode", display, locked, cx),
                 stacked,
                 cx,
             ))
             .child(setting(
                 proxy,
-                l.tr(
-                    "用于上游服务器列表 HTTP 请求的代理。",
-                    "Proxy used for upstream server list HTTP requests.",
-                ),
+                l.tr(Msg::ProxyHelp),
                 v_flex()
                     .gap_2()
                     .child(self.proxy_mode.control("proxy-mode", proxy, locked, cx))
                     .when(self.draft.http_proxy.mode == HttpProxyMode::Custom, |v| {
                         v.child(input(
                             "proxy-url",
-                            l.tr("代理地址", "Proxy URL"),
+                            l.tr(Msg::ProxyUrl),
                             &self.proxy,
                             values.proxy.err(),
                         ))
@@ -247,19 +220,16 @@ impl Settings {
         let l = self.locale(cx);
         let t = cx.theme();
         let enabled = self.draft.logging.enabled;
-        let logging = l.tr("启用日志", "Enable logs");
-        let level = l.tr("日志级别", "Log level");
-        let description = l.tr(
-            "将故障排查日志写入应用日志目录。单文件达到 5 MiB 后轮转，保留最近 5 个文件。",
-            "Write troubleshooting logs to the app log directory. Files rotate at 5 MiB and keep the latest 5 files.",
-        );
+        let logging = l.tr(Msg::EnableLogs);
+        let level = l.tr(Msg::LogLevel);
+        let description = l.tr(Msg::LogRotationHelp);
         let checkbox = Checkbox::new("logging")
             .checked(enabled)
             .disabled(locked)
             .label(if enabled {
-                l.tr("已启用", "Enabled")
+                l.tr(Msg::Enabled)
             } else {
-                l.tr("已禁用", "Disabled")
+                l.tr(Msg::Disabled)
             })
             .accessibility_label(logging)
             .px_3()
@@ -270,16 +240,17 @@ impl Settings {
             .border_color(t.border)
             .on_change(cx.listener(|this, value, _, cx| {
                 this.draft.logging.enabled = *value;
+                this.edited();
                 cx.notify();
             }));
         let actions = h_flex()
             .flex_wrap()
             .gap_2()
-            .when(!stacked, |v| v.ml(rems(15.)))
+            .when(!stacked, |v| v.ml(rems(17.75)))
             .child(
                 Button::new("open-logs")
                     .icon(IconName::FolderOpen)
-                    .label(l.tr("打开日志文件夹", "Open log folder"))
+                    .label(l.tr(Msg::OpenLogs))
                     .disabled(locked)
                     .on_click(
                         cx.listener(|this, _, w, cx| backup::logs(&this.session, false, w, cx)),
@@ -288,7 +259,7 @@ impl Settings {
             .child(
                 Button::new("clear-logs")
                     .icon(IconName::Trash)
-                    .label(l.tr("清空日志", "Clear logs"))
+                    .label(l.tr(Msg::ClearLogs))
                     .disabled(locked)
                     .on_click(
                         cx.listener(|this, _, w, cx| backup::confirm_clear(&this.session, w, cx)),
@@ -300,27 +271,17 @@ impl Settings {
             .pt_5()
             .border_t_1()
             .border_color(t.border)
-            .child(section(
-                l.tr("诊断日志", "Diagnostic logging"),
-                description,
-                cx,
-            ))
+            .child(section(l.tr(Msg::DiagnosticLogs), description, cx))
             .child(setting(
                 logging,
-                l.tr(
-                    "保存设置后开始记录诊断日志。",
-                    "Start recording diagnostic logs when you save settings.",
-                ),
+                l.tr(Msg::EnableLogsHelp),
                 checkbox,
                 stacked,
                 cx,
             ))
             .child(setting(
                 level,
-                l.tr(
-                    "更详细的级别可能包含更多上游诊断信息。",
-                    "Higher detail levels can include larger upstream diagnostics.",
-                ),
+                l.tr(Msg::LogLevelHelp),
                 self.log_level
                     .control("log-level", level, locked || !enabled, cx),
                 stacked,
@@ -331,10 +292,14 @@ impl Settings {
 
     fn form(&self, stacked: bool, locked: bool, cx: &Context<Self>) -> Div {
         let l = self.locale(cx);
-        let theme = l.tr("主题", "Theme");
-        let language = l.tr("语言", "Language");
+        let theme = l.tr(Msg::Theme);
+        let language = l.tr(Msg::Language);
         let s = self.session.read(cx);
         let no_replace = locked || s.editing || !s.joining.is_empty() || !s.starring.is_empty();
+        // Saving a snapshot locks commands, not the whole form. Avoid flashing
+        // every field between disabled and enabled for a short local write.
+        let freeze_fields =
+            s.importing || self.testing.is_some() || self.operation == Some(Operation::Reload);
         let preferences = panel(cx)
             .gap_4()
             .child(
@@ -342,31 +307,29 @@ impl Settings {
                     .gap_3()
                     .child(theme::section_icon(IconName::Settings, cx))
                     .child(section(
-                        l.tr("查询行为", "Query behavior"),
-                        l.tr(
-                            "调整应用查询服务器列表和详情数据的方式。",
-                            "Tune how the app queries server list and detail data.",
-                        ),
+                        l.tr(Msg::QueryBehavior),
+                        l.tr(Msg::QueryBehaviorHelp),
                         cx,
                     )),
             )
             .child(
-                self.network(stacked, locked, cx)
+                self.network(stacked, freeze_fields, cx)
                     .child(setting(
                         theme,
-                        l.tr("桌面应用的外观。", "Visual appearance of the desktop app."),
-                        self.theme.control("appearance", theme, locked, cx),
+                        l.tr(Msg::ThemeHelp),
+                        self.theme.control("appearance", theme, freeze_fields, cx),
                         stacked,
                         cx,
                     ))
                     .child(setting(
                         language,
-                        l.tr("界面显示语言。", "Display language for the interface."),
-                        self.language.control("language", language, locked, cx),
+                        l.tr(Msg::LanguageHelp),
+                        self.language
+                            .control("language", language, freeze_fields, cx),
                         stacked,
                         cx,
                     ))
-                    .child(self.logging(stacked, locked, cx)),
+                    .child(self.logging(stacked, freeze_fields, cx)),
             );
         let backups = panel(cx).child(
             h_flex()
@@ -375,10 +338,9 @@ impl Settings {
                 .child(
                     Button::new("export")
                         .icon(IconName::Download)
-                        .label(l.tr("导出数据", "Export data"))
+                        .label(l.tr(Msg::ExportData))
                         .when(self.operation == Some(Operation::Export), |b| {
-                            b.loading(true)
-                                .accessibility_label(l.tr("正在导出…", "Exporting…"))
+                            b.loading(true).accessibility_label(l.tr(Msg::Exporting))
                         })
                         .disabled(no_replace)
                         .on_click(cx.listener(|this, _, w, cx| this.export(w, cx))),
@@ -386,7 +348,7 @@ impl Settings {
                 .child(
                     Button::new("import")
                         .icon(IconName::Upload)
-                        .label(l.tr("导入数据", "Import data"))
+                        .label(l.tr(Msg::ImportData))
                         .disabled(no_replace)
                         .on_click(
                             cx.listener(|this, _, w, cx| backup::import(&this.session, w, cx)),
@@ -409,8 +371,27 @@ impl Render for Settings {
         let stacked = w.viewport_size().width < w.rem_size() * 48.;
         theme::page()
             .child(
-                theme::heading(l.tr("客户端设置", "Client settings"))
+                theme::heading(l.tr(Msg::ClientSettings))
                     .child(div().flex_1())
+                    .when_some(self.feedback.as_ref(), |heading, (action, _)| {
+                        let text = if *action == Operation::Reload {
+                            l.tr(Msg::SettingsReloaded)
+                        } else {
+                            l.tr(Msg::SettingsSaved)
+                        };
+                        heading.child(
+                            div()
+                                .id("settings-feedback")
+                                .test_support()
+                                .role(gpui_kit::Role::Status)
+                                .aria_label(text)
+                                .min_w_0()
+                                .truncate()
+                                .text_sm()
+                                .text_color(cx.theme().success)
+                                .child(text),
+                        )
+                    })
                     .child(
                         h_flex()
                             .gap_2()
@@ -419,10 +400,9 @@ impl Render for Settings {
                                     .small()
                                     .h_7()
                                     .icon(IconName::RefreshCw)
-                                    .label(l.tr("刷新", "Refresh"))
+                                    .label(l.tr(Msg::Refresh))
                                     .when(self.operation == Some(Operation::Reload), |b| {
-                                        b.loading(true)
-                                            .accessibility_label(l.tr("正在刷新…", "Refreshing…"))
+                                        b.loading(true).accessibility_label(l.tr(Msg::Reloading))
                                     })
                                     .disabled(locked)
                                     .on_click(
@@ -435,10 +415,9 @@ impl Render for Settings {
                                     .small()
                                     .h_7()
                                     .icon(IconName::Save)
-                                    .label(l.tr("保存", "Save"))
+                                    .label(l.tr(Msg::Save))
                                     .when(self.operation == Some(Operation::Save), |b| {
-                                        b.loading(true)
-                                            .accessibility_label(l.tr("正在保存…", "Saving…"))
+                                        b.loading(true).accessibility_label(l.tr(Msg::Saving))
                                     })
                                     .disabled(locked)
                                     .on_click(

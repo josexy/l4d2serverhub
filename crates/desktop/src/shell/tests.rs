@@ -368,7 +368,7 @@ async fn theme_language_and_copy_follow_the_main_window_without_reopening_detail
             assert_eq!(theme.table, theme.group_box);
             assert_ne!(theme.background, theme.table);
             assert_ne!(theme.sidebar, theme.sidebar_accent);
-            assert_eq!(tray_labels(&s.settings.language).open_main, tray);
+            assert_eq!(tray_labels(s.locale).open_main, tray);
             assert_eq!(window.find("copy-address").label(), Some(copy));
             window.click("copy-address", cx);
             assert_eq!(

@@ -1,6 +1,6 @@
 use crate::{
     assets::TITLE_ICON,
-    locale::Locale,
+    locale::{Locale, Msg},
     models::{
         SavedServerSnapshotQueryTarget as Target, ServerDetails, ServerDetailsDisplayMode,
         ServerSnapshot,
@@ -40,6 +40,20 @@ pub(crate) fn target(row: ServerSnapshot) -> Target {
     }
 }
 
+fn detail_text(id: String, text: &str) -> impl IntoElement + use<> {
+    let full = gpui_kit::SharedString::from(text.to_owned());
+    table::text_cell(id, full.clone()).tooltip(move |w, cx| {
+        gpui_kit::component::tooltip::Tooltip::new(full.clone())
+            .max_w_96()
+            .build(w, cx)
+    })
+}
+
+fn panel_width(window: &Window) -> gpui_kit::Pixels {
+    let rem = window.rem_size();
+    (window.viewport_size().width / 3.).clamp(rem * 24., rem * 32.)
+}
+
 pub(crate) fn open(
     session: &Entity<Session>,
     target: Target,
@@ -69,8 +83,7 @@ pub(crate) fn open(
             let title = detail.update(cx, |view, cx| view.title(cx));
             let owner = detail.downgrade();
             // Kit 1.2 has no drag resize handle. Grow with wider windows.
-            let rem = window.rem_size();
-            let width = (window.viewport_size().width / 3.).clamp(rem * 24., rem * 32.);
+            let width = panel_width(window);
             sheet
                 .title(title)
                 .size(width)
@@ -122,11 +135,7 @@ pub(crate) fn open(
                 state.details.remove(&address);
                 alert(
                     requester,
-                    Notification::error(
-                        state
-                            .locale
-                            .tr("无法打开详情窗口。", "Could not open the details window."),
-                    ),
+                    Notification::error(state.locale.tr(Msg::OpenDetailFailed)),
                     cx,
                 );
             }
@@ -176,9 +185,9 @@ impl Detail {
     ) -> Self {
         let waiting = Picker::new(
             &[
-                (WaitMode::Off, "无", "None"),
-                (WaitMode::Remind, "提醒", "Remind"),
-                (WaitMode::Join, "自动加入", "Auto join"),
+                (WaitMode::Off, Msg::RetryOff),
+                (WaitMode::Remind, Msg::RetryRemind),
+                (WaitMode::Join, Msg::RetryJoin),
             ],
             &WaitMode::Off,
             session.read(cx).locale,
@@ -368,7 +377,7 @@ impl Detail {
                     Notification::info(format!(
                         "{} · {}",
                         self.target.address,
-                        l.tr("有空位了", "A slot is available")
+                        l.tr(Msg::SlotAvailable)
                     ))
                     .id1::<Self>(self.target.address.clone()),
                     cx,
@@ -386,7 +395,7 @@ impl Detail {
             .map(|r| r.name.as_str())
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| self.window_title());
-        let show_window = l.tr("在独立窗口中打开…", "Open in a separate window…");
+        let show_window = l.tr(Msg::DetachDetail);
         h_flex()
             .min_w_0()
             .flex_1()
@@ -404,7 +413,7 @@ impl Detail {
                             .h_6()
                             .text_base()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(table::truncated("detail-name".into(), title)),
+                            .child(detail_text("detail-name".into(), title)),
                     )
                     .child(
                         h_flex()
@@ -413,7 +422,7 @@ impl Detail {
                             .text_sm()
                             .font_weight(FontWeight::NORMAL)
                             .text_color(cx.theme().muted_foreground)
-                            .child(table::truncated("detail-address".into(), address)),
+                            .child(detail_text("detail-address".into(), address)),
                     ),
             )
             .when(!self.windowed, |h| {
@@ -433,7 +442,7 @@ impl Detail {
             })
     }
 
-    fn actions(&self, cx: &Context<Self>) -> Div {
+    fn actions(&self, window: &Window, cx: &Context<Self>) -> Div {
         let state = self.session.read(cx);
         let l = state.locale;
         let address = self.target.address.clone();
@@ -445,29 +454,35 @@ impl Detail {
                 .groups
                 .iter()
                 .find(|group| group.id == entry.group_id);
-            let mut label = l.tr("取消收藏", "Remove favorite").to_owned();
+            let mut label = l.tr(Msg::RemoveFavorite).to_owned();
             if let Some(group) = group {
                 label.push_str(" · ");
                 label.push_str(crate::saved::group_name(group, l));
             }
             label
         } else {
-            l.tr("加入收藏", "Add favorite").to_owned()
+            l.tr(Msg::AddFavorite).to_owned()
         };
         let last_join = state
             .library
             .history
             .iter()
             .find(|h| h.address == address)
-            .map(|h| {
-                format!(
-                    "{} {}",
-                    l.tr("上次连接", "Last joined"),
-                    l.date_time(h.connected_at)
-                )
-            });
-        let copy = l.tr("复制地址", "Copy address");
-        let refresh = l.tr("刷新", "Refresh");
+            .map(|h| l.last_joined(&l.date_time(h.connected_at)));
+        let width = if self.windowed {
+            window.viewport_size().width
+        } else {
+            panel_width(window)
+        };
+        // Reserve enough room for the longer "Remove favorite" state too.
+        let compact = width
+            < window.rem_size()
+                * match l {
+                    Locale::Zh => 24.,
+                    Locale::En => 31.,
+                };
+        let copy = l.tr(Msg::CopyAddress);
+        let refresh = l.tr(Msg::Refresh);
         let busy = state.joining.contains(&address);
         h_flex()
             .w_full()
@@ -483,9 +498,9 @@ impl Detail {
                     .primary()
                     .small()
                     .h_7()
-                    .text_size(rems(0.8125))
+                    .text_sm()
                     .icon(IconName::ExternalLink)
-                    .label(l.tr("连接", "Join"))
+                    .label(l.tr(Msg::Join))
                     .when_some(last_join, |b, text| b.tooltip(text))
                     .disabled(busy || state.importing)
                     .loading(busy)
@@ -499,13 +514,13 @@ impl Detail {
                 Button::new("detail-star")
                     .secondary()
                     .label(if favorite {
-                        l.tr("取消收藏", "Remove favorite")
+                        l.tr(Msg::RemoveFavorite)
                     } else {
-                        l.tr("加入收藏", "Add favorite")
+                        l.tr(Msg::AddFavorite)
                     })
                     .small()
                     .h_7()
-                    .text_size(rems(0.8125))
+                    .text_sm()
                     .icon(if favorite {
                         IconName::StarFill
                     } else {
@@ -525,27 +540,26 @@ impl Detail {
             )
             .child(
                 Button::new("copy-address")
-                    .label(copy)
+                    .when(!compact, |b| b.label(copy))
+                    .when(compact, |b| b.w_7())
                     .small()
                     .h_7()
-                    .text_size(rems(0.8125))
+                    .text_sm()
                     .icon(IconName::Copy)
                     .accessibility_label(copy)
                     .tooltip(copy)
                     .on_click(move |_, w, cx| {
                         cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(address.clone()));
-                        w.push_notification(
-                            Notification::success(l.tr("已复制地址", "Address copied")),
-                            cx,
-                        );
+                        w.push_notification(Notification::success(l.tr(Msg::AddressCopied)), cx);
                     }),
             )
             .child(
                 Button::new("detail-refresh")
-                    .label(refresh)
+                    .when(!compact, |b| b.label(refresh))
+                    .when(compact, |b| b.w_7())
                     .small()
                     .h_7()
-                    .text_size(rems(0.8125))
+                    .text_sm()
                     .icon(IconName::RefreshCw)
                     .tooltip(refresh)
                     .accessibility_label(refresh)
@@ -557,7 +571,7 @@ impl Detail {
 
     fn footer(&self, cx: &App) -> Div {
         let state = self.session.read(cx);
-        let label = state.locale.tr("自动重试", "Auto retry");
+        let label = state.locale.tr(Msg::AutoRetry);
         let busy = state.importing || state.joining.contains(&self.target.address);
         h_flex()
             .w_full()
@@ -580,20 +594,14 @@ impl Detail {
     }
 
     fn metadata(&self, row: &ServerSnapshot, l: Locale, cx: &App) -> Div {
-        let players = format!(
-            "{}/{} ({} {})",
-            row.players,
-            row.max_players,
-            row.bots,
-            l.tr("个 Bot", if row.bots == 1 { "bot" } else { "bots" })
-        );
+        let players = l.population(row.players, row.max_players, row.bots);
         let ping = row
             .ping_ms
-            .map_or_else(|| l.tr("未知", "Unknown").into(), |ms| format!("{ms} ms"));
+            .map_or_else(|| l.tr(Msg::Unknown).into(), |ms| format!("{ms} ms"));
         let vac = if row.vac_secured {
-            l.tr("已保护", "Secured")
+            l.tr(Msg::Secured)
         } else {
-            l.tr("未保护", "Unsecured")
+            l.tr(Msg::Unsecured)
         };
         let query = row
             .query_port
@@ -601,21 +609,21 @@ impl Detail {
             .map(|port| port.to_string());
         let fields = [
             (
-                l.tr("地图", "Map"),
+                l.tr(Msg::Map),
                 Some(if row.map.is_empty() {
                     "-"
                 } else {
                     row.map.as_str()
                 }),
             ),
-            (l.tr("人数", "Players"), Some(players.as_str())),
-            (l.tr("延迟", "Ping"), Some(ping.as_str())),
+            (l.tr(Msg::Players), Some(players.as_str())),
+            (l.tr(Msg::Ping), Some(ping.as_str())),
             ("VAC", Some(vac)),
-            (l.tr("游戏", "Game"), row.game_description.as_deref()),
-            (l.tr("类型", "Type"), row.server_type.as_deref()),
-            (l.tr("系统", "System"), row.environment.as_deref()),
-            (l.tr("版本", "Version"), row.version.as_deref()),
-            (l.tr("查询端口", "Query port"), query.as_deref()),
+            (l.tr(Msg::Game), row.game_description.as_deref()),
+            (l.tr(Msg::ServerType), row.server_type.as_deref()),
+            (l.tr(Msg::OperatingSystem), row.environment.as_deref()),
+            (l.tr(Msg::Version), row.version.as_deref()),
+            (l.tr(Msg::QueryPort), query.as_deref()),
         ];
         let t = cx.theme();
         let mut list = v_flex()
@@ -642,7 +650,7 @@ impl Detail {
                                 .flex_1()
                                 .min_w_0()
                                 .font_weight(FontWeight::MEDIUM)
-                                .child(table::truncated(format!("detail-field-{ix}"), value)),
+                                .child(detail_text(format!("detail-field-{ix}"), value)),
                         ),
                 );
             }
@@ -653,16 +661,10 @@ impl Detail {
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(l.tr("快照", "Snapshot")),
+                    .child(l.tr(Msg::Snapshot)),
             )
             .child(list)
-            .child(
-                h_flex().gap_1().flex_wrap().children(
-                    table::tags(Some(row), &[])
-                        .into_iter()
-                        .map(|tag| table::badge(tag, l, cx)),
-                ),
-            )
+            .child(h_flex().child(table::badge(table::primary_mode(Some(row), &[]), l, cx)))
     }
 
     fn players(&self, l: Locale, cx: &App) -> impl IntoElement {
@@ -684,7 +686,7 @@ impl Detail {
                 .child(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(format!("{} ({count})", l.tr("玩家", "Players"))),
+                        .child(format!("{} ({count})", l.tr(Msg::PlayerList))),
                 )
                 .child(
                     Icon::new(if self.query.is_some() {
@@ -698,11 +700,11 @@ impl Detail {
         );
         if rows.is_empty() && missing == 0 {
             let message = if self.query.is_some() {
-                l.tr("正在查询…", "Loading…")
+                l.tr(Msg::Loading)
             } else if self.error.is_some() {
-                l.tr("玩家列表不可用", "Player list unavailable")
+                l.tr(Msg::NoPlayerList)
             } else {
-                l.tr("暂无玩家数据。", "No player data is currently available.")
+                l.tr(Msg::NoPlayers)
             };
             return list.child(div().text_color(cx.theme().muted_foreground).child(message));
         }
@@ -711,7 +713,7 @@ impl Detail {
             list = list.child(
                 div()
                     .text_color(cx.theme().muted_foreground)
-                    .child(l.tr("服务器未返回玩家名称", "Player names unavailable")),
+                    .child(l.tr(Msg::PlayerNamesUnavailable)),
             );
         }
         list = list.child(
@@ -720,9 +722,9 @@ impl Detail {
                 .px_2()
                 .text_color(cx.theme().muted_foreground)
                 .text_xs()
-                .child(div().flex_1().child(l.tr("玩家", "Player")))
-                .child(div().w_16().text_right().child(l.tr("分数", "Score")))
-                .child(div().w(rems(4.5)).text_right().child(l.tr("时长", "Time"))),
+                .child(div().flex_1().child(l.tr(Msg::Player)))
+                .child(div().w_16().text_right().child(l.tr(Msg::Score)))
+                .child(div().w(rems(4.5)).text_right().child(l.tr(Msg::PlayTime))),
         );
         for i in 0..count {
             let (name, score, duration) = if let Some(player) = rows.get(i) {
@@ -737,7 +739,7 @@ impl Detail {
                 )
             } else {
                 (
-                    format!("{} {}", l.tr("玩家", "Player"), i + 1),
+                    format!("{} {}", l.tr(Msg::Player), i + 1),
                     "—".into(),
                     "—".into(),
                 )
@@ -752,7 +754,7 @@ impl Detail {
                     .px_2()
                     .h(rems(2.125))
                     .flex_shrink_0()
-                    .child(table::truncated(format!("player-{i}"), &name))
+                    .child(detail_text(format!("player-{i}"), &name))
                     .child(
                         div()
                             .text_right()
@@ -774,7 +776,7 @@ impl Detail {
 }
 
 impl Render for Detail {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let l = self.session.read(cx).locale;
         let error = self
             .error
@@ -800,8 +802,10 @@ impl Render for Detail {
                 view.child(self.metadata(row, l, cx))
             })
             .child(self.players(l, cx));
-        v_flex()
-            .size_full()
+        let body = v_flex();
+        #[cfg(windows)]
+        let body = body.font(crate::theme::ui_font(cx));
+        body.size_full()
             // The Kit sheet wraps its children in a scrollable column. Fill its
             // viewport and scroll just the snapshot and player list.
             .when(!self.windowed, |v| v.absolute().inset_0())
@@ -834,7 +838,7 @@ impl Render for Detail {
                 )
                 .child(self.title(cx))
             })
-            .child(self.actions(cx))
+            .child(self.actions(window, cx))
             .child(
                 div()
                     .flex_1()
@@ -1038,7 +1042,7 @@ mod tests {
                 let sheet = w.find("sheet-content").bounds();
                 assert_eq!(bar.size.height, gpui_kit::component::TITLE_BAR_HEIGHT);
                 assert!(sheet.top() >= bar.bottom());
-                assert!(sheet.size.width > px(384.));
+                assert!(sheet.size.width > w.rem_size() * 24.);
                 #[cfg(windows)]
                 for id in ["minimize", "maximize", "close"] {
                     use gpui_kit::{InputEvent, MouseButton, MouseDownEvent};
@@ -1086,7 +1090,7 @@ mod tests {
         let mut fixed = None;
         frame(cx, handle, |w, _| {
             let sheet = w.find("sheet-content").bounds();
-            assert_eq!(sheet.size.width, px(384.));
+            assert_eq!(sheet.size.width, w.rem_size() * 24.);
             let retry = w.find("waiting").bounds();
             assert!(retry.bottom() <= w.viewport_size().height);
             fixed = Some((retry, w.find("detail-join").bounds()));
@@ -1101,7 +1105,7 @@ mod tests {
         choose(cx, handle, "waiting", "down down");
         until(&runtime, cx, |cx| session.read(cx).dispatches == 1);
         frame(cx, handle, |w, cx| {
-            let off = session.read(cx).locale.tr("无", "None");
+            let off = session.read(cx).locale.tr(Msg::RetryOff);
             assert_eq!(w.find("waiting").value(), Some(off));
         });
     }

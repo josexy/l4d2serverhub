@@ -43,13 +43,8 @@ async fn rule_badge_counts_nonblank_lines_and_clear_resets_priority(cx: &mut Tes
 #[gpui_kit::test]
 async fn recent_searches_stay_open_and_dismissible_after_last_delete(cx: &mut TestAppContext) {
     let (rt, w, browser, session) = view(cx, Browser::new).await;
-    let empty = cx.update(|cx| {
-        session
-            .read(cx)
-            .locale
-            .tr("暂无搜索记录", "No recent searches")
-    });
-    click(cx, w, "recent");
+    let empty = cx.update(|cx| session.read(cx).locale.tr(Msg::NoRecentSearches));
+    click(cx, w, "search");
     frame(cx, w, |window, cx| {
         assert_eq!(window.find("recent-heading").label(), Some(empty));
         window.press("escape", cx);
@@ -58,17 +53,78 @@ async fn recent_searches_stay_open_and_dismissible_after_last_delete(cx: &mut Te
     frame(cx, w, |window, cx| window.press("enter", cx));
     until(&rt, cx, |cx| session.read(cx).searches.len() == 1);
     let id = cx.update(|cx| session.read(cx).searches[0].id.clone());
-    click(cx, w, "recent");
+    click(cx, w, "search");
     click(cx, w, format!("forget-{id}"));
     until(&rt, cx, |cx| session.read(cx).searches.is_empty());
     frame(cx, w, |window, cx| {
-        assert!(browser.read(cx).history_open);
+        assert!(browser.read(cx).history.open);
         assert_eq!(window.find("recent-heading").label(), Some(empty));
         window.press("escape", cx);
     });
     frame(cx, w, |window, cx| {
         assert!(window.try_find("recent-heading").is_none());
-        assert!(!browser.read(cx).history_open);
+        assert!(!browser.read(cx).history.open);
+    });
+}
+
+#[gpui_kit::test]
+async fn recent_searches_follow_input_focus_and_accept_pointer_and_arrow_keys(
+    cx: &mut TestAppContext,
+) {
+    let (rt, w, browser, session) = view(cx, Browser::new).await;
+    until(&rt, cx, |cx| browser.read(cx).request.is_none());
+    crate::test_support::fill(cx, w, "search", "战役");
+    frame(cx, w, |window, cx| window.press("enter", cx));
+    until(&rt, cx, |cx| session.read(cx).searches.len() == 1);
+    let id = cx.update(|cx| session.read(cx).searches[0].id.clone());
+    frame(cx, w, |window, cx| {
+        assert!(window.try_find("recent").is_none());
+        assert!(window.try_find("recent-searches").is_none());
+        window.press(
+            if cfg!(target_os = "macos") {
+                "cmd-f"
+            } else {
+                "ctrl-f"
+            },
+            cx,
+        );
+    });
+    frame(cx, w, |window, cx| {
+        let input = window.find("search");
+        let menu = window.find("recent-searches");
+        assert_eq!(input.focused(), Some(true));
+        assert!(menu.bounds().top() >= input.bounds().bottom());
+        assert_eq!(menu.bounds().left(), input.bounds().left());
+        assert_eq!(menu.bounds().size.width, input.bounds().size.width);
+        window.press("escape", cx);
+        assert_eq!(window.find("search").value(), Some("战役"));
+        assert_eq!(window.find("search").focused(), Some(true));
+    });
+    click(cx, w, "search");
+    frame(cx, w, |window, cx| {
+        window.click(format!("use-{id}"), cx);
+    });
+    frame(cx, w, |window, _| {
+        assert!(window.try_find("recent-searches").is_none());
+        assert_eq!(window.find("search").focused(), Some(true));
+    });
+    crate::test_support::fill(cx, w, "search", "other");
+    frame(cx, w, |window, cx| {
+        window.press("down", cx);
+        assert_eq!(window.find(format!("use-{id}")).selected(), Some(true));
+        window.press("enter", cx);
+    });
+    until(&rt, cx, |cx| browser.read(cx).request.is_none());
+    frame(cx, w, |window, cx| {
+        assert_eq!(window.find("search").value(), Some("战役"));
+        assert_eq!(browser.read(cx).params.filters.query, "战役");
+        assert!(window.try_find("recent-searches").is_none());
+        window.click("search", cx);
+    });
+    click(cx, w, "rules");
+    frame(cx, w, |window, cx| {
+        assert!(window.has_active_dialog(cx));
+        assert!(window.try_find("recent-searches").is_none());
     });
 }
 
@@ -86,11 +142,11 @@ async fn status_icon_reports_the_redacted_snapshot_reason(cx: &mut TestAppContex
     });
     frame(cx, w, |window, cx| {
         let status = window.within(format!("row-{}", row.address)).find("status");
-        let reason = browser.read(cx).locale.tr(
-            "查询失败 · A2S timeout [redacted]",
-            "Query failed · A2S timeout [redacted]",
+        let reason = format!(
+            "{} · A2S timeout [redacted]",
+            browser.read(cx).locale.tr(Msg::QueryFailed)
         );
-        assert_eq!(status.label(), Some(reason));
+        assert_eq!(status.label(), Some(reason.as_str()));
     });
 }
 
@@ -208,11 +264,11 @@ async fn production_search_composes_ime_and_keeps_keyboard_selection(cx: &mut Te
     until(&runtime, cx, |cx| {
         browser
             .read(cx)
-            .table
+            .session
             .read(cx)
-            .delegate()
-            .favorites
-            .contains("127.0.0.1:27023")
+            .library
+            .favorite("127.0.0.1:27023")
+            .is_some()
     });
     cx.update_window(window, |_, w, cx| {
         w.render_frame(cx);
@@ -220,11 +276,11 @@ async fn production_search_composes_ime_and_keeps_keyboard_selection(cx: &mut Te
         assert!(
             browser
                 .read(cx)
-                .table
+                .session
                 .read(cx)
-                .delegate()
-                .favorites
-                .contains("127.0.0.1:27023")
+                .library
+                .favorite("127.0.0.1:27023")
+                .is_some()
         );
     })
     .unwrap();

@@ -38,7 +38,9 @@ async fn star_picker_can_create_and_select_a_group_before_saving(cx: &mut TestAp
     let (rt, handle, _, session) =
         view(cx, |s, w, cx| Saved::new(SavedList::Favorites, s, w, cx)).await;
     frame(cx, handle, |w, cx| {
-        pick_group(&session, detail::target(sandbox::sample(1)), w, cx);
+        let mut server = sandbox::sample(1);
+        server.mode_tags.extend(["gravity".into(), "secure".into()]);
+        pick_group(&session, detail::target(server), w, cx);
     });
     click(cx, handle, "new-group");
     fill(cx, handle, "entry-name", "好友服");
@@ -53,7 +55,13 @@ async fn star_picker_can_create_and_select_a_group_before_saving(cx: &mut TestAp
     until(&rt, cx, |cx| session.read(cx).library.favorites.len() == 1);
     cx.update(|cx| {
         let library = &session.read(cx).library;
-        assert_eq!(library.groups[1].id, library.favorites[0].group_id);
+        let entry = &library.favorites[0];
+        assert_eq!(library.groups[1].id, entry.group_id);
+        assert_eq!(entry.tags, ["coop"]);
+        assert_eq!(
+            entry.last_snapshot.as_ref().unwrap().mode_tags,
+            ["coop", "gravity", "secure"]
+        );
     });
 }
 
@@ -85,6 +93,7 @@ async fn group_edit_duplicate_and_confirmed_removal_use_real_dialogs(cx: &mut Te
     let id = cx.update(|cx| {
         let entry = &session.read(cx).library.favorites[0];
         assert_eq!(entry.tags, ["测试", "常用"]);
+        assert!(Row::from(entry).matches("常用", Locale::Zh));
         entry.id.clone()
     });
     click(cx, handle, format!("saved-edit-{id}"));
@@ -136,6 +145,10 @@ async fn selection_is_page_local_but_refresh_includes_the_whole_group(cx: &mut T
     until(&rt, cx, |cx| saved.read(cx).rows.len() == 55);
     click(cx, handle, "select-page");
     cx.update(|cx| assert_eq!(saved.read(cx).selected(cx).len(), 50));
+    let mut button_bounds = None;
+    frame(cx, handle, |w, _| {
+        button_bounds = Some(w.find("refresh-saved").bounds())
+    });
     click(cx, handle, "next");
     cx.update(|cx| {
         assert_eq!(saved.read(cx).page, 2);
@@ -144,8 +157,18 @@ async fn selection_is_page_local_but_refresh_includes_the_whole_group(cx: &mut T
     click(cx, handle, "select-page");
     cx.update(|cx| assert_eq!(saved.read(cx).selected(cx).len(), 5));
     cx.update(|cx| assert_eq!(saved.read(cx).batch.as_ref().unwrap().total, 55));
-    click(cx, handle, "cancel-refresh");
+    let revision = cx.update(|cx| saved.read(cx).revision);
+    frame(cx, handle, |w, _| {
+        assert!(w.try_find("cancel-refresh").is_none());
+        let button = w.find("refresh-saved");
+        assert_eq!(button.disabled(), Some(true));
+        assert_eq!(Some(button.bounds()), button_bounds);
+    });
+    click(cx, handle, "refresh-saved");
+    cx.update(|cx| assert_eq!(saved.read(cx).revision, revision));
+    click(cx, handle, "create-group");
     cx.update(|cx| assert!(saved.read(cx).batch.is_none()));
+    frame(cx, handle, |w, cx| w.press("escape", cx));
     click(cx, handle, "find-saved");
     fill(cx, handle, "saved-search", "27015");
     click(cx, handle, "refresh-saved");
@@ -175,11 +198,16 @@ async fn history_reconnect_refresh_cancel_and_clear_preserve_counts(cx: &mut Tes
     until(&rt, cx, |cx| saved.read(cx).rows.len() == 1);
     click(cx, handle, format!("saved-join-{}", record.id));
     until(&rt, cx, |cx| saved.read(cx).rows[0].count == 2);
+    frame(cx, handle, |w, cx| w.clear_notifications(cx));
     click(cx, handle, "refresh-saved");
     until(&rt, cx, |cx| {
         saved.read(cx).batch.is_none() && session.read(cx).reload.is_none()
     });
-    cx.update(|cx| assert_eq!(saved.read(cx).rows[0].count, 2));
+    frame(cx, handle, |w, cx| {
+        assert_eq!(saved.read(cx).rows[0].count, 2);
+        assert!(w.notifications(cx).is_empty());
+        assert_ne!(w.find("refresh-saved").disabled(), Some(true));
+    });
     click(cx, handle, "clear-history");
     frame(cx, handle, |w, cx| w.press("escape", cx));
     cx.update(|cx| assert_eq!(saved.read(cx).rows.len(), 1));
@@ -406,6 +434,19 @@ async fn filtered_cleanup_counts_the_group_and_rejects_recovered_entries(cx: &mu
     until(&rt, cx, |cx| {
         saved.read(cx).batch.is_none() && session.read(cx).reload.is_none()
     });
+    frame(cx, handle, |w, cx| {
+        assert!(w.notifications(cx).is_empty());
+        let rows = &saved.read(cx).rows;
+        assert!(
+            rows.iter()
+                .any(|r| r.snapshot().unwrap().last_query_error.is_some())
+        );
+        let row = rows.iter().find(|r| r.mode() == "coop").unwrap();
+        assert_eq!(
+            w.find(format!("tags-{}", row.id)).label(),
+            Some(session.read(cx).locale.tr(Msg::Coop))
+        );
+    });
     click(cx, handle, "find-saved");
     fill(cx, handle, "saved-search", "27016");
     frame(cx, handle, |w, cx| {
@@ -465,6 +506,19 @@ async fn filtered_history_cleanup_discloses_hidden_deletions(cx: &mut TestAppCon
     click(cx, handle, "refresh-saved");
     until(&rt, cx, |cx| {
         saved.read(cx).batch.is_none() && session.read(cx).reload.is_none()
+    });
+    frame(cx, handle, |w, cx| {
+        assert!(w.notifications(cx).is_empty());
+        let rows = &saved.read(cx).rows;
+        assert!(
+            rows.iter()
+                .any(|r| r.snapshot().unwrap().last_query_error.is_some())
+        );
+        let row = rows.iter().find(|r| r.mode() == "coop").unwrap();
+        assert_eq!(
+            w.find(format!("tags-{}", row.id)).label(),
+            Some(session.read(cx).locale.tr(Msg::Coop))
+        );
     });
     click(cx, handle, "find-saved");
     fill(cx, handle, "saved-search", "27016");

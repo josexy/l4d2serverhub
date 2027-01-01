@@ -108,7 +108,7 @@ impl Platform {
         cx: &mut Context<V>,
     ) -> Self {
         let s = session.read(cx);
-        let mut labels = tray_labels(&s.settings.language);
+        let mut labels = tray_labels(s.locale);
         let tray = enabled
             .then(|| Tray::new(labels, sender).ok().map(Rc::new))
             .flatten();
@@ -131,7 +131,7 @@ impl Platform {
             subscriptions.push(cx.subscribe(
                 &session,
                 move |_, session, _: &PreferencesChanged, cx| {
-                    let next = tray_labels(&session.read(cx).settings.language);
+                    let next = tray_labels(session.read(cx).locale);
                     if labels != next {
                         translated.update(next);
                         labels = next;

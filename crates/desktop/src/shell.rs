@@ -4,6 +4,7 @@ mod tests;
 use crate::{
     assets::{LOGO, TITLE_ICON},
     browser::Browser,
+    locale::{Locale, Msg},
     models::ThemePreference,
     saved::Saved,
     session::{PreferencesChanged, Session, failed_task},
@@ -30,8 +31,6 @@ use gpui_kit::{
     rems,
 };
 
-pub(crate) use crate::locale::Locale;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
     Servers,
@@ -44,19 +43,11 @@ enum Page {
 impl Page {
     fn item(self, locale: Locale) -> (&'static str, &'static str, IconName) {
         match self {
-            Self::Servers => ("servers", locale.tr("服务器", "Servers"), IconName::Server),
-            Self::Favorites => ("favorites", locale.tr("收藏", "Favorites"), IconName::Star),
-            Self::History => (
-                "history",
-                locale.tr("历史", "History"),
-                IconName::RotateCcwClock,
-            ),
-            Self::Settings => (
-                "settings",
-                locale.tr("设置", "Settings"),
-                IconName::Settings,
-            ),
-            Self::About => ("about", locale.tr("关于", "About"), IconName::Info),
+            Self::Servers => ("servers", locale.tr(Msg::Servers), IconName::Server),
+            Self::Favorites => ("favorites", locale.tr(Msg::Favorites), IconName::Star),
+            Self::History => ("history", locale.tr(Msg::History), IconName::RotateCcwClock),
+            Self::Settings => ("settings", locale.tr(Msg::Settings), IconName::Settings),
+            Self::About => ("about", locale.tr(Msg::About), IconName::Info),
         }
     }
 }
@@ -75,10 +66,15 @@ pub(crate) struct Shell {
 }
 
 fn apply_theme(theme: &ThemePreference, window: &mut Window, cx: &mut App) {
-    match theme {
-        ThemePreference::Light => Theme::change(ThemeMode::Light, Some(window), cx),
-        ThemePreference::Dark => Theme::change(ThemeMode::Dark, Some(window), cx),
-        ThemePreference::System => Theme::sync_system_appearance(Some(window), cx),
+    let mode = match theme {
+        ThemePreference::Light => ThemeMode::Light,
+        ThemePreference::Dark => ThemeMode::Dark,
+        ThemePreference::System => window.appearance().into(),
+    };
+    // Theme::change reloads the palette and refreshes every window, even
+    // when the resolved mode is already active.
+    if cx.theme().mode != mode {
+        Theme::change(mode, Some(window), cx);
     }
 }
 
@@ -89,7 +85,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Self {
         let locale = session.read(cx).locale;
-        gpui_kit::component::set_locale(locale.tr("zh-CN", "en"));
+        gpui_kit::component::set_locale(locale.kit_locale());
         let theme = session.read(cx).settings.theme.clone();
         apply_theme(&theme, window, cx);
         let browser = cx.new(|cx| Browser::new(session.clone(), window, cx));
@@ -111,10 +107,15 @@ impl Shell {
             window,
             |this, session, _: &PreferencesChanged, window, cx| {
                 let data = session.read(cx);
-                this.locale = data.locale;
-                this.theme = data.settings.theme.clone();
-                gpui_kit::component::set_locale(this.locale.tr("zh-CN", "en"));
-                apply_theme(&this.theme, window, cx);
+                let theme = data.settings.theme.clone();
+                if this.locale != data.locale {
+                    this.locale = data.locale;
+                    gpui_kit::component::set_locale(this.locale.kit_locale());
+                }
+                if this.theme != theme {
+                    this.theme = theme;
+                    apply_theme(&this.theme, window, cx);
+                }
                 cx.notify();
             },
         );
@@ -209,7 +210,7 @@ impl Shell {
                             .child(Icon::new(icon).size_5())
                             .child(
                                 div()
-                                    .text_size(rems(0.625))
+                                    .text_xs()
                                     .font_weight(gpui_kit::FontWeight::MEDIUM)
                                     .child(label),
                             ),
@@ -240,24 +241,24 @@ impl Shell {
         let (icon, label, next) = match self.theme {
             ThemePreference::System => (
                 IconName::Monitor,
-                l.tr("切换到浅色", "Use light theme"),
+                l.tr(Msg::UseLightTheme),
                 ThemePreference::Light,
             ),
             ThemePreference::Light => (
                 IconName::Sun,
-                l.tr("切换到深色", "Use dark theme"),
+                l.tr(Msg::UseDarkTheme),
                 ThemePreference::Dark,
             ),
             ThemePreference::Dark => (
                 IconName::Moon,
-                l.tr("跟随系统外观", "Use system theme"),
+                l.tr(Msg::UseSystemTheme),
                 ThemePreference::System,
             ),
         };
         v_flex()
             .id("navigation")
             .role(gpui_kit::Role::Navigation)
-            .aria_label(l.tr("主导航", "Main navigation"))
+            .aria_label(l.tr(Msg::Navigation))
             .w_20()
             .flex_shrink_0()
             .items_center()
@@ -304,76 +305,84 @@ impl Shell {
         theme::page()
             .child(theme::heading(NAME).child(theme::meta(format!("v{version}"), cx)))
             .child(
-                theme::panel(cx).items_center().p_4().child(
-                    v_flex()
-                        .w_full()
-                        .flex_shrink_0()
-                        .max_w(rems(42.))
-                        .gap_4()
-                        .p_4()
-                        .rounded(t.radius * 1.25)
-                        .border_1()
-                        .border_color(t.border)
-                        .bg(t.background.opacity(0.3))
-                        .child(
-                            h_flex()
-                                .gap_3()
-                                .child(theme::section_icon(IconName::Info, cx))
-                                .child(
-                                    v_flex()
-                                        .min_w_0()
-                                        .child(
-                                            div()
-                                                .text_base()
-                                                .line_height(rems(1.5))
-                                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                                .child(NAME),
-                                        )
-                                        .child(div().line_height(rems(1.25)).text_color(t.muted_foreground).child(l.tr(
-                                            "一个用于浏览并启动求生之路 2 公开服务器的桌面工具。",
-                                            "A desktop browser and launcher for Left 4 Dead 2 public servers.",
-                                        ))),
-                                ),
-                        )
-                        .child(
-                            h_flex()
-                                .pt_4()
-                                .gap_4()
-                                .border_t_1()
-                                .border_color(t.border)
-                                .child(
-                                    div()
-                                        .w(rems(9.375)).flex_shrink_0()
-                                        .text_color(t.muted_foreground)
-                                        .child(l.tr("版本", "Version")),
-                                )
-                                .child(
-                                    div()
-                                        .id("about-version")
-                                        .test_support()
-                                        .font_family(t.mono_font_family.clone())
-                                        .text_xs()
-                                        .child(version),
-                                ),
-                        )
-                        .child(
-                            h_flex()
-                                .gap_4()
-                                .child(
-                                    div()
-                                        .w(rems(9.375)).flex_shrink_0()
-                                        .text_color(t.muted_foreground)
-                                        .child(l.tr("仓库", "Repository")),
-                                )
-                                .child(external_link(
-                                    "repository",
-                                    repo,
-                                    l.tr("项目仓库", "Project repository"),
-                                    repo,
-                                    cx,
-                                )),
-                        ),
-                ).overflow_y_scrollbar(),
+                theme::panel(cx)
+                    .items_center()
+                    .p_4()
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .flex_shrink_0()
+                            .max_w(rems(42.))
+                            .gap_4()
+                            .p_4()
+                            .rounded(t.radius * 1.25)
+                            .border_1()
+                            .border_color(t.border)
+                            .bg(t.background.opacity(0.3))
+                            .child(
+                                h_flex()
+                                    .gap_3()
+                                    .child(theme::section_icon(IconName::Info, cx))
+                                    .child(
+                                        v_flex()
+                                            .min_w_0()
+                                            .child(
+                                                div()
+                                                    .text_base()
+                                                    .line_height(rems(1.5))
+                                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                                    .child(NAME),
+                                            )
+                                            .child(
+                                                div()
+                                                    .line_height(rems(1.25))
+                                                    .text_color(t.muted_foreground)
+                                                    .child(l.tr(Msg::AboutDescription)),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .pt_4()
+                                    .gap_4()
+                                    .border_t_1()
+                                    .border_color(t.border)
+                                    .child(
+                                        div()
+                                            .w(rems(9.375))
+                                            .flex_shrink_0()
+                                            .text_color(t.muted_foreground)
+                                            .child(l.tr(Msg::Version)),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("about-version")
+                                            .test_support()
+                                            .font_family(t.mono_font_family.clone())
+                                            .text_xs()
+                                            .child(version),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_4()
+                                    .child(
+                                        div()
+                                            .w(rems(9.375))
+                                            .flex_shrink_0()
+                                            .text_color(t.muted_foreground)
+                                            .child(l.tr(Msg::Repository)),
+                                    )
+                                    .child(external_link(
+                                        "repository",
+                                        repo,
+                                        l.tr(Msg::ProjectRepository),
+                                        repo,
+                                        cx,
+                                    )),
+                            ),
+                    )
+                    .overflow_y_scrollbar(),
             )
     }
 }
@@ -441,6 +450,8 @@ impl Render for Shell {
             } else {
                 bar.into_any_element()
             });
+        #[cfg(windows)]
+        let view = view.font(theme::ui_font(cx));
         #[cfg(all(windows, feature = "driver"))]
         let view = {
             view.on_action(|_: &crate::window::CheckVisibility, window, cx| {

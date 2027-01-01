@@ -6,7 +6,7 @@ mod rows;
 use crate::{
     browser::{Find, Refresh},
     detail,
-    locale::Locale,
+    locale::{Locale, Msg},
     models::{
         FavoriteGroup, SavedServerSnapshotQueryTarget as Target, ServerBrowserSettings,
         ServerSnapshot,
@@ -60,16 +60,9 @@ pub(crate) fn pick_group(
 
 pub(crate) fn group_name(group: &FavoriteGroup, l: Locale) -> &str {
     if group.id == "default" {
-        l.tr("默认分组", "Default")
+        l.tr(Msg::DefaultGroup)
     } else {
         &group.name
-    }
-}
-
-fn selected_label(count: usize, l: Locale) -> String {
-    match l {
-        Locale::Zh => format!("已选择 {count} 条"),
-        Locale::En => format!("{count} selected"),
     }
 }
 
@@ -77,6 +70,7 @@ pub(crate) struct Saved {
     session: Entity<Session>,
     list: SavedList,
     table: Entity<TableState<Grid>>,
+    grid: Entity<table::TableView<Grid>>,
     search: Entity<InputState>,
     query: String,
     search_open: bool,
@@ -100,10 +94,7 @@ impl Saved {
         cx: &mut Context<Self>,
     ) -> Self {
         let locale = session.read(cx).locale;
-        let search = cx.new(|cx| {
-            InputState::new(w, cx)
-                .placeholder(locale.tr("搜索名称、地址或标签", "Search name, address or tags"))
-        });
+        let search = cx.new(|cx| InputState::new(w, cx).placeholder(locale.tr(Msg::SearchSaved)));
         let table = cx.new(|cx| {
             TableState::new(Grid::new(session.clone(), locale, list), w, cx)
                 .col_movable(false)
@@ -132,12 +123,11 @@ impl Saved {
                     this.cancel(cx);
                 }
                 let locale = this.session.read(cx).locale;
+                if !event.imported && this.table.read(cx).delegate().locale == locale {
+                    return;
+                }
                 this.search.update(cx, |s, cx| {
-                    s.set_placeholder(
-                        locale.tr("搜索名称、地址或标签", "Search name, address or tags"),
-                        w,
-                        cx,
-                    );
+                    s.set_placeholder(locale.tr(Msg::SearchSaved), w, cx);
                     if event.imported {
                         s.set_value("", w, cx);
                     }
@@ -173,6 +163,7 @@ impl Saved {
             list,
             session,
             search,
+            grid: cx.new(|_| table::TableView::new(&table)),
             table,
             splitter,
             sidebar: true,
@@ -356,16 +347,12 @@ impl Saved {
         let l = state.locale;
         let lib = &state.library;
         let busy = state.importing || state.editing;
-        let mut counts = std::collections::HashMap::new();
-        for f in &lib.favorites {
-            *counts.entry(&f.group_id).or_insert(0usize) += 1;
-        }
         let t = cx.theme();
         let mut list = v_flex().p_2().gap_1();
         for group in &lib.groups {
             let id = group.id.clone();
             let label = group_name(group, l).to_owned();
-            let count = counts.get(&group.id).copied().unwrap_or_default();
+            let count = lib.group_counts(&group.id).total;
             let name = label.clone();
             let delete = group.clone();
 
@@ -420,7 +407,7 @@ impl Saved {
                                         .justify_center()
                                         .rounded(t.radius)
                                         .bg(if active { t.group_box } else { t.secondary })
-                                        .text_size(rems(0.6875))
+                                        .text_xs()
                                         .text_color(if active {
                                             t.primary
                                         } else {
@@ -439,8 +426,8 @@ impl Saved {
                                     .small()
                                     .icon(IconName::Trash)
                                     .disabled(busy)
-                                    .accessibility_label(l.tr("删除分组…", "Delete group…"))
-                                    .tooltip(l.tr("删除分组…", "Delete group…"))
+                                    .accessibility_label(l.tr(Msg::ConfirmDeleteGroup))
+                                    .tooltip(l.tr(Msg::ConfirmDeleteGroup))
                                     .on_click(cx.listener(move |this, _, w, cx| {
                                         this.delete_group(delete.clone(), w, cx)
                                     })),
@@ -463,7 +450,7 @@ impl Saved {
                     .border_color(t.border)
                     .text_xs()
                     .text_color(t.muted_foreground)
-                    .child(l.tr("分组", "Groups")),
+                    .child(l.tr(Msg::Groups)),
             )
             .child(div().flex_1().min_h_0().child(list).overflow_y_scrollbar())
     }
@@ -484,7 +471,7 @@ impl Saved {
     fn group_menu(&self, group: &FavoriteGroup, cx: &Context<Self>) -> impl IntoElement {
         let state = self.session.read(cx);
         let l = state.locale;
-        let label = l.tr("更多分组操作", "More group actions");
+        let label = l.tr(Msg::GroupActions);
         let owner = cx.weak_entity();
         let group = group.clone();
         Button::new("group-menu")
@@ -500,7 +487,7 @@ impl Saved {
                 let delete = owner.clone();
                 let remove = group.clone();
                 menu.item(
-                    PopupMenuItem::new(l.tr("重命名分组", "Rename group"))
+                    PopupMenuItem::new(l.tr(Msg::RenameGroup))
                         .icon(IconName::SquarePen)
                         .on_click(move |_, w, cx| {
                             let _ = rename.update(cx, |this, cx| {
@@ -509,7 +496,7 @@ impl Saved {
                         }),
                 )
                 .item(
-                    PopupMenuItem::new(l.tr("删除分组", "Delete group"))
+                    PopupMenuItem::new(l.tr(Msg::DeleteGroup))
                         .icon(IconName::Trash)
                         .danger()
                         .on_click(move |_, w, cx| {
@@ -525,30 +512,23 @@ impl Saved {
         let l = s.locale;
         let fav = self.favorites();
         let busy = s.importing || s.editing;
-        let sidebar = l.tr("显示或隐藏分组", "Toggle groups");
+        let sidebar = l.tr(Msg::ToggleGroups);
         let refresh = if fav {
-            l.tr("刷新当前分组", "Refresh group")
+            l.tr(Msg::RefreshGroup)
         } else {
-            l.tr("刷新全部历史", "Refresh history")
+            l.tr(Msg::RefreshHistory)
         };
         let chosen = self.table.read(cx).delegate().chosen.len();
         let (caption, summary) = if fav {
             let count = s.library.favorites.len();
-            (
-                l.tr("收藏服务器", "Favorite servers"),
-                format!("{count} {}", l.tr("条", "saved")),
-            )
+            (l.tr(Msg::FavoriteServers), l.saved_count(count))
         } else {
             let summary = if chosen > 0 {
-                selected_label(chosen, l)
+                l.selected(chosen)
             } else {
-                let n = self.rows.len();
-                format!(
-                    "{n} {}",
-                    l.tr("条记录", if n == 1 { "record" } else { "records" })
-                )
+                l.records(self.rows.len())
             };
-            (l.tr("最近连接", "Recent connections"), summary)
+            (l.tr(Msg::RecentConnections), summary)
         };
         let mut bar = theme::heading(caption)
             .child(theme::meta(summary, cx))
@@ -558,9 +538,9 @@ impl Saved {
                     Button::new("group-sidebar")
                         .when(!compact, |b| {
                             b.label(if self.sidebar {
-                                l.tr("隐藏分组", "Hide groups")
+                                l.tr(Msg::HideGroups)
                             } else {
-                                l.tr("显示分组", "Show groups")
+                                l.tr(Msg::ShowGroups)
                             })
                         })
                         .small()
@@ -582,41 +562,33 @@ impl Saved {
                 .when(chosen > 0, |h| h.child(self.delete_button(compact, cx)))
                 .child(self.cleanup_button(compact, cx));
         }
-        if let Some(batch) = &self.batch {
-            let cancel = l.tr("取消刷新", "Cancel refresh");
-            bar = bar
-                .child(div().text_color(cx.theme().muted_foreground).child(format!(
-                    "{} / {}",
-                    batch.received.len(),
-                    batch.total
-                )))
-                .child(
-                    Button::new("cancel-refresh")
-                        .small()
-                        .icon(IconName::X)
-                        .label(cancel)
-                        .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
-                );
+        let empty = if fav {
+            s.library.group_counts(&self.group).total == 0
         } else {
-            bar = bar.child(
-                Button::new("refresh-saved")
-                    .small()
-                    .icon(IconName::RefreshCw)
-                    .accessibility_label(refresh)
-                    .tooltip(refresh)
-                    .when(!compact, |b| b.label(l.tr("刷新", "Refresh")))
-                    .disabled(
-                        busy || if fav {
-                            !s.library.favorites.iter().any(|f| f.group_id == self.group)
-                        } else {
-                            s.library.history.is_empty()
-                        },
-                    )
-                    .on_click(cx.listener(|this, _, w, cx| this.refresh(w, cx))),
-            );
-        }
+            s.library.history.is_empty()
+        };
+        let hint = match &self.batch {
+            Some(batch) => format!(
+                "{} · {} / {}",
+                l.tr(Msg::Refreshing),
+                batch.received.len(),
+                batch.total
+            ),
+            None => refresh.to_owned(),
+        };
+        bar = bar.child(
+            Button::new("refresh-saved")
+                .small()
+                .icon(IconName::RefreshCw)
+                .accessibility_label(hint.clone())
+                .tooltip(hint)
+                .when(!compact, |b| b.label(l.tr(Msg::Refresh)))
+                .loading(self.batch.is_some())
+                .disabled(busy || empty || self.batch.is_some())
+                .on_click(cx.listener(|this, _, w, cx| this.refresh(w, cx))),
+        );
         if fav {
-            let label = l.tr("新建分组", "New group");
+            let label = l.tr(Msg::NewGroup);
             bar = bar
                 .child(
                     Button::new("create-group")
@@ -624,7 +596,7 @@ impl Saved {
                         .icon(IconName::Plus)
                         .accessibility_label(label)
                         .tooltip(label)
-                        .when(!compact, |b| b.label(l.tr("分组", "Group")))
+                        .when(!compact, |b| b.label(l.tr(Msg::Group)))
                         .disabled(busy)
                         .on_click(
                             cx.listener(|this, _, w, cx| this.edit(Intent::Group(None), w, cx)),
@@ -635,8 +607,8 @@ impl Saved {
                         .primary()
                         .small()
                         .icon(IconName::Plus)
-                        .label(l.tr("服务器", "Server"))
-                        .accessibility_label(l.tr("添加服务器", "Add server"))
+                        .label(l.tr(Msg::Server))
+                        .accessibility_label(l.tr(Msg::AddServer))
                         .disabled(busy)
                         .on_click(
                             cx.listener(|this, _, w, cx| this.edit(Intent::Favorite(None), w, cx)),
@@ -650,8 +622,8 @@ impl Saved {
                     .bg(cx.theme().danger.opacity(0.1))
                     .border_color(cx.theme().transparent)
                     .text_color(cx.theme().danger)
-                    .label(l.tr("清空", "Clear"))
-                    .accessibility_label(l.tr("清空历史", "Clear history"))
+                    .label(l.tr(Msg::ClearHistoryShort))
+                    .accessibility_label(l.tr(Msg::ClearHistory))
                     .disabled(busy || s.library.history.is_empty() || !s.joining.is_empty())
                     .on_click(cx.listener(|this, _, w, cx| {
                         let rows = this
@@ -672,7 +644,7 @@ impl Saved {
 
     fn delete_button(&self, compact: bool, cx: &Context<Self>) -> impl IntoElement {
         let s = self.session.read(cx);
-        let label = s.locale.tr("删除所选", "Delete selected");
+        let label = s.locale.tr(Msg::DeleteSelected);
         Button::new("delete-entries")
             .small()
             .icon(IconName::Trash)
@@ -692,47 +664,13 @@ impl Saved {
         let fav = self.favorites();
         // Count raw records in the same scope as start_refresh, before
         // filtering, grouping history by server id, or paginating.
-        let count = |(total, errors), snapshot: &Option<ServerSnapshot>| {
-            let failed = snapshot
-                .as_ref()
-                .is_some_and(|r| r.last_query_error.is_some());
-            (total + 1, errors + usize::from(failed))
-        };
-        let (total, errors) = if fav {
-            s.library
-                .favorites
-                .iter()
-                .filter(|f| f.group_id == self.group)
-                .map(|f| &f.last_snapshot)
-                .fold((0usize, 0usize), count)
+        let crate::session::RecordCounts { total, errors } = if fav {
+            s.library.group_counts(&self.group)
         } else {
-            s.library
-                .history
-                .iter()
-                .map(|h| &h.last_snapshot)
-                .fold((0usize, 0usize), count)
+            s.library.history_counts
         };
-        let scope = match (l, fav) {
-            (Locale::Zh, true) => {
-                format!("复查当前分组全部 {total} 条收藏，含筛选外记录。上次查询失败 {errors} 条。")
-            }
-            (Locale::Zh, false) => {
-                format!("复查全部 {total} 条历史，含筛选外记录。上次查询失败 {errors} 条。")
-            }
-            (Locale::En, true) if total == 1 => format!(
-                "Recheck the only favorite in this group, even if filtered out. {errors} failed last time."
-            ),
-            (Locale::En, false) if total == 1 => format!(
-                "Recheck the only history record, even if filtered out. {errors} failed last time."
-            ),
-            (Locale::En, true) => format!(
-                "Recheck all {total} favorites in this group, including filtered-out entries. {errors} failed last time."
-            ),
-            (Locale::En, false) => format!(
-                "Recheck all {total} history records, including filtered-out entries. {errors} failed last time."
-            ),
-        };
-        let cleanup = l.tr("清理错误", "Clean errors");
+        let scope = l.recheck_scope(fav, total, errors);
+        let cleanup = l.tr(Msg::CleanErrors);
         Button::new("clear-errors")
             .small()
             .icon(IconName::Trash)
@@ -754,7 +692,7 @@ impl Saved {
         let l = s.locale;
         let group = s.library.groups.iter().find(|g| g.id == self.group);
         let chosen = self.table.read(cx).delegate().chosen.len();
-        let move_label = l.tr("移动到分组", "Move to group");
+        let move_label = l.tr(Msg::MoveToGroup);
         h_flex()
             .flex_shrink_0()
             .h(rems(2.625))
@@ -775,7 +713,7 @@ impl Saved {
                     div()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child(format!("{} {}", self.rows.len(), l.tr("条", "saved"))),
+                        .child(l.saved_count(self.rows.len())),
                 )
             })
             .child(div().flex_1())
@@ -784,7 +722,7 @@ impl Saved {
                     div()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child(selected_label(chosen, l)),
+                        .child(l.selected(chosen)),
                 )
                 .child(
                     Button::new("move-entries")
@@ -835,7 +773,7 @@ impl Saved {
                         .bg(cx.theme().muted.opacity(0.7))
                         .border_color(cx.theme().transparent)
                         .cleanable(true)
-                        .aria_label(l.tr("搜索记录", "Search records"))
+                        .aria_label(l.tr(Msg::SearchRecords))
                         .prefix(
                             Icon::new(IconName::Search)
                                 .small()
@@ -848,7 +786,7 @@ impl Saved {
                 bar.child(
                     table::sort_button(
                         "saved-sort-Count".into(),
-                        l.tr("连接次数", "Joins"),
+                        l.tr(Msg::Joins),
                         self.table.read(cx).delegate().sort.icon(count),
                         cx,
                     )
@@ -863,22 +801,15 @@ impl Saved {
         let l = self.session.read(cx).locale;
         let size = self.page_size;
         let owner = cx.weak_entity();
-        let size_text = move |n| {
-            if l == Locale::Zh {
-                format!("{n} 行")
-            } else {
-                format!("{n} rows")
-            }
-        };
         Button::new("saved-page-size")
             .min_w_20()
-            .label(size_text(size))
+            .label(l.page_size(size))
             .dropdown_caret(true)
             .dropdown_menu(move |mut menu, _, _| {
                 for value in ServerBrowserSettings::PAGE_SIZES {
                     let owner = owner.clone();
                     menu = menu.item(
-                        PopupMenuItem::new(size_text(value))
+                        PopupMenuItem::new(l.page_size(value))
                             .checked(value == size)
                             .on_click(move |_, w, cx| {
                                 let _ = owner.update(cx, |this, cx| {
@@ -904,11 +835,6 @@ impl gpui_kit::Focusable for Saved {
 impl Render for Saved {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let l = self.session.read(cx).locale;
-        let caption = if self.favorites() {
-            l.tr("收藏", "Favorites")
-        } else {
-            l.tr("历史", "History")
-        };
         let compact = w.viewport_size().width < w.rem_size() * 66.;
         let total = self.rows.len();
         let rem = w.rem_size();
@@ -930,8 +856,8 @@ impl Render for Saved {
                             } else {
                                 IconName::Search
                             })
-                            .accessibility_label(l.tr("搜索记录", "Search records"))
-                            .tooltip(l.tr("搜索记录", "Search records"))
+                            .accessibility_label(l.tr(Msg::SearchRecords))
+                            .tooltip(l.tr(Msg::SearchRecords))
                             .on_click(cx.listener(|this, _, w, cx| {
                                 this.show_search(!this.search_open, w, cx)
                             })),
@@ -953,7 +879,7 @@ impl Render for Saved {
             .child(div().flex_1().min_h_0().child(if total == 0 {
                 self.table.read(cx).delegate().empty(cx)
             } else {
-                table::grid(&self.table, caption, cx)
+                table::grid(&self.grid)
             }))
             .when(!grouped || !compact, |v| v.children(footer.take()));
         let body = if grouped {

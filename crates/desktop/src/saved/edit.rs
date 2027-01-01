@@ -42,17 +42,17 @@ pub(super) enum Intent {
 impl Intent {
     fn title(&self, l: Locale) -> &'static str {
         match self {
-            Self::Favorite(None) => l.tr("添加收藏", "Add favorite"),
-            Self::Favorite(Some(_)) => l.tr("编辑收藏", "Edit favorite"),
-            Self::Pick(_) => l.tr("保存收藏", "Save favorite"),
-            Self::Move(_) => l.tr("移动收藏", "Move favorites"),
-            Self::Group(None) => l.tr("创建分组", "Create group"),
-            Self::Group(Some(_)) => l.tr("重命名分组", "Rename group"),
-            Self::DeleteGroup(..) => l.tr("删除分组", "Delete group"),
-            Self::Delete(SavedList::Favorites, ..) => l.tr("删除收藏", "Delete favorites"),
-            Self::Delete(SavedList::History, ..) => l.tr("删除历史记录", "Delete history"),
-            Self::ClearHistory(..) => l.tr("清空历史", "Clear history"),
-            Self::Clean { .. } => l.tr("清理查询失败的记录", "Remove failed entries"),
+            Self::Favorite(None) => l.tr(Msg::NewFavorite),
+            Self::Favorite(Some(_)) => l.tr(Msg::EditFavorite),
+            Self::Pick(_) => l.tr(Msg::SaveFavorite),
+            Self::Move(_) => l.tr(Msg::MoveFavorites),
+            Self::Group(None) => l.tr(Msg::CreateGroup),
+            Self::Group(Some(_)) => l.tr(Msg::RenameGroup),
+            Self::DeleteGroup(..) => l.tr(Msg::DeleteGroup),
+            Self::Delete(SavedList::Favorites, ..) => l.tr(Msg::DeleteFavorites),
+            Self::Delete(SavedList::History, ..) => l.tr(Msg::DeleteHistory),
+            Self::ClearHistory(..) => l.tr(Msg::ClearHistory),
+            Self::Clean { .. } => l.tr(Msg::RemoveFailedEntries),
         }
     }
 
@@ -65,44 +65,9 @@ impl Intent {
 
     fn description(&self, l: Locale) -> Option<String> {
         Some(match self {
-            Self::DeleteGroup(group, ids) => {
-                let n = ids.len();
-                if l == Locale::Zh {
-                    format!(
-                        "将删除「{}」分组及其中的 {n} 条收藏。其他分组不受影响。",
-                        group.name
-                    )
-                } else if n == 1 {
-                    format!(
-                        "Delete “{}” and its only favorite? Other groups will be kept.",
-                        group.name
-                    )
-                } else {
-                    format!(
-                        "Delete “{}” and its {n} favorites? Other groups will be kept.",
-                        group.name
-                    )
-                }
-            }
-            Self::Delete(_, rows, _) => {
-                if l == Locale::Zh {
-                    format!("将永久删除所选的 {} 条记录。", rows.len())
-                } else if rows.len() == 1 {
-                    "Permanently delete the selected record?".into()
-                } else {
-                    format!("Permanently delete {} selected records?", rows.len())
-                }
-            }
-            Self::ClearHistory(records, _) => {
-                let n = records.len();
-                if l == Locale::Zh {
-                    format!("将永久删除全部 {n} 条连接记录，收藏不受影响。")
-                } else if n == 1 {
-                    "Delete the only history record? Favorites will be kept.".into()
-                } else {
-                    format!("Delete all {n} history records? Favorites will be kept.")
-                }
-            }
+            Self::DeleteGroup(group, ids) => l.delete_group(&group.name, ids.len()),
+            Self::Delete(_, rows, _) => l.delete_records(rows.len()),
+            Self::ClearHistory(records, _) => l.clear_history(records.len()),
             Self::Clean {
                 list,
                 rows,
@@ -110,81 +75,12 @@ impl Intent {
                 outside,
                 incomplete,
                 ..
-            } => {
-                let n = rows.len();
-                let mut text = match (l, list) {
-                    (Locale::Zh, SavedList::Favorites) => format!(
-                        "已复查当前分组全部 {checked} 条收藏。将永久删除其中 {n} 条查询失败的收藏。"
-                    ),
-                    (Locale::Zh, SavedList::History) => format!(
-                        "已复查全部 {checked} 条历史。将永久删除其中 {n} 条查询失败的记录。"
-                    ),
-                    (Locale::En, SavedList::Favorites) if *checked == 1 => {
-                        "The only favorite in this group failed the recheck. Permanently delete it?"
-                            .into()
-                    }
-                    (Locale::En, SavedList::History) if *checked == 1 => {
-                        "The only history record failed the recheck. Permanently delete it?".into()
-                    }
-                    (Locale::En, SavedList::Favorites) => format!(
-                        "Rechecked this entire group ({checked} favorites). Permanently delete the failed entries ({n})?"
-                    ),
-                    (Locale::En, SavedList::History) => format!(
-                        "Rechecked all {checked} history records. Permanently delete the failed entries ({n})?"
-                    ),
-                };
-                if *outside > 0 {
-                    text.push_str(&match l {
-                        Locale::Zh => format!("待删除项中有 {outside} 条不在当前筛选结果内。"),
-                        Locale::En if *outside == 1 => {
-                            " This includes one record outside the current filter.".into()
-                        }
-                        Locale::En => {
-                            format!(" Of these, {outside} are outside the current filter.")
-                        }
-                    });
-                }
-                if *incomplete > 0 {
-                    text.push_str(&match l {
-                        Locale::Zh => format!("另有 {incomplete} 条请求未完成，已排除。"),
-                        Locale::En if *incomplete == 1 => {
-                            " One incomplete query was excluded.".into()
-                        }
-                        Locale::En => format!(" Excluded {incomplete} incomplete queries."),
-                    });
-                }
-                text.push_str(l.tr(
-                    "网络故障也可能导致查询失败。",
-                    " Temporary network issues can cause failures.",
-                ));
-                text
-            }
-            Self::Move(ids) => {
-                if l == Locale::Zh {
-                    format!("移动所选的 {} 条收藏", ids.len())
-                } else {
-                    format!("Move {} selected favorites", ids.len())
-                }
-            }
-            Self::Pick(_) => l
-                .tr(
-                    "选择保存此服务器的分组，或创建一个新分组。",
-                    "Choose a group to save this server or create a new one.",
-                )
-                .to_owned(),
-            Self::Favorite(_) => l
-                .tr(
-                    "给服务器保存一个分组、备注和标签。",
-                    "Save a group, notes and tags for the server.",
-                )
-                .to_owned(),
-            Self::Group(None) => l
-                .tr("新增一个收藏分组。", "Add a favorite group.")
-                .to_owned(),
-            Self::Group(Some(group)) => match l {
-                Locale::Zh => format!("重命名 {} 分组。", group.name),
-                Locale::En => format!("Rename the {} group.", group.name),
-            },
+            } => l.confirm_cleanup(*list, rows.len(), *checked, *outside, *incomplete),
+            Self::Move(ids) => l.move_favorites(ids.len()),
+            Self::Pick(_) => l.tr(Msg::ChooseGroupHelp).to_owned(),
+            Self::Favorite(_) => l.tr(Msg::FavoriteHelp).to_owned(),
+            Self::Group(None) => l.tr(Msg::CreateGroupHelp).to_owned(),
+            Self::Group(Some(group)) => l.rename_group(&group.name),
         })
     }
 }
@@ -245,13 +141,13 @@ pub(super) fn open(
     let title = intent.title(l);
     let destructive = intent.destructive();
     let button = if destructive {
-        l.tr("删除", "Delete")
+        l.tr(Msg::Delete)
     } else if matches!(intent, Intent::Move(_)) {
-        l.tr("移动", "Move")
+        l.tr(Msg::Move)
     } else if matches!(intent, Intent::Pick(_) | Intent::Favorite(_)) {
-        l.tr("保存收藏", "Save favorite")
+        l.tr(Msg::SaveFavorite)
     } else {
-        l.tr("保存", "Save")
+        l.tr(Msg::Save)
     };
     let width = match intent {
         Intent::Favorite(_) => 32.,
@@ -303,9 +199,9 @@ pub(super) fn open(
         let name = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(if matches!(intent, Intent::Favorite(_)) {
-                    l.tr("可选名称", "Optional name")
+                    l.tr(Msg::OptionalName)
                 } else {
-                    l.tr("战役车队", "Co-op crew")
+                    l.tr(Msg::ExampleGroup)
                 })
                 .default_value(name)
         });
@@ -317,7 +213,7 @@ pub(super) fn open(
         let notes = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .rows(4)
-                .placeholder(l.tr("可选备注", "Optional notes"))
+                .placeholder(l.tr(Msg::OptionalNotes))
                 .default_value(existing.map(|f| f.notes.clone()).unwrap_or_default())
         });
         let tags = cx.new(|cx| {
@@ -338,13 +234,13 @@ pub(super) fn open(
         let mode = matches!(intent, Intent::Favorite(_)).then(|| {
             Picker::new(
                 &[
-                    ("versus", "对抗", "Versus"),
-                    ("realism", "写实", "Realism"),
-                    ("coop", "战役", "Co-op"),
-                    ("survival", "生存", "Survival"),
-                    ("scavenge", "清道夫", "Scavenge"),
-                    ("unknown", "未知", "Unknown"),
-                    ("custom", "自定义…", "Custom…"),
+                    ("versus", Msg::Versus),
+                    ("realism", Msg::Realism),
+                    ("coop", Msg::Coop),
+                    ("survival", Msg::Survival),
+                    ("scavenge", Msg::Scavenge),
+                    ("unknown", Msg::Unknown),
+                    ("custom", Msg::CustomMode),
                 ],
                 &tag,
                 l,
@@ -436,38 +332,27 @@ impl Editor {
         let l = state.locale;
         let lib = &state.library;
         if state.generation != self.generation || state.importing || state.editing {
-            return Err(l.tr(
-                "数据已更改，请关闭后重试。",
-                "Data has changed. Close and try again.",
-            ));
+            return Err(l.tr(Msg::DataChanged));
         }
-        let conflict = l.tr(
-            "此分组已有相同地址。请选择其他分组。",
-            "This group already contains that address. Choose another group.",
-        );
+        let conflict = l.tr(Msg::DuplicateFavorite);
         if self.group.is_some() && !lib.groups.iter().any(|g| g.id == group) {
-            return Err(l.tr("请选择分组。", "Choose a group."));
+            return Err(l.tr(Msg::ChooseGroup));
         }
         match intent {
             Intent::Group(original) => {
                 if name.trim().is_empty() {
-                    return Err(l.tr("请输入分组名称。", "Enter a group name."));
+                    return Err(l.tr(Msg::EnterGroupName));
                 }
                 if lib.groups.iter().any(|g| {
                     (g.name == name || group_name(g, l) == name)
                         && original.as_ref().is_none_or(|o| o.id != g.id)
                 }) {
-                    return Err(l.tr("分组名称已存在。", "A group with this name already exists."));
+                    return Err(l.tr(Msg::DuplicateGroup));
                 }
             }
             Intent::Pick(_) | Intent::Favorite(_) => {
-                let parsed =
-                    hub_core::steam_launcher::parse_server_address(address).map_err(|_| {
-                        l.tr(
-                            "请输入有效的主机和端口，例如 127.0.0.1:27015。",
-                            "Enter a valid host and port, such as 127.0.0.1:27015.",
-                        )
-                    })?;
+                let parsed = hub_core::steam_launcher::parse_server_address(address)
+                    .map_err(|_| l.tr(Msg::InvalidGameAddress))?;
                 let address = parsed.as_string();
                 if lib.favorites.iter().any(|f| {
                     f.address == address && f.group_id == group
@@ -488,10 +373,7 @@ impl Editor {
                     .iter()
                     .any(|f| ids.contains(&f.id) && targets.contains(&f.address))
                 {
-                    return Err(l.tr(
-                        "目标组有重复地址，所有收藏均未移动。",
-                        "The destination contains a duplicate address. Nothing was moved.",
-                    ));
+                    return Err(l.tr(Msg::MoveConflict));
                 }
             }
             _ => {}
@@ -647,7 +529,7 @@ async fn save(
                 notes: String::new(),
                 tags: target
                     .matching_snapshot()
-                    .map(|s| s.mode_tags.clone())
+                    .map(|s| vec![table::primary_mode(Some(s), &[]).to_owned()])
                     .unwrap_or_default(),
             };
             favorites::add_favorite_with_snapshot(db, input, target.matching_snapshot()).await?;
@@ -694,18 +576,19 @@ impl Render for Editor {
         let l = self.session.read(cx).locale;
         let favorite = matches!(self.intent, Intent::Favorite(_));
         let group = matches!(self.intent, Intent::Group(_));
-        let address = l.tr("地址", "Address");
-        let group_label = l.tr("分组", "Group");
+        let address = l.tr(Msg::Address);
+        let group_label = l.tr(Msg::Group);
         let name = if group || matches!(self.intent, Intent::Pick(_)) {
-            l.tr("分组名称", "Group name")
+            l.tr(Msg::GroupName)
         } else {
-            l.tr("自定义名称", "Custom name")
+            l.tr(Msg::CustomName)
         };
-        let tags = l.tr("标签", "Tags");
-        let notes = l.tr("备注", "Notes");
+        let tags = l.tr(Msg::Tags);
+        let notes = l.tr(Msg::Notes);
         let input = |id: &'static str, label: &'static str, state: &Entity<InputState>| {
             v_flex().gap_1p5().child(label).child(
                 Input::new(state)
+                    .bg(cx.theme().group_box)
                     .id(id)
                     .aria_label(label)
                     .disabled(self.saving),
@@ -730,6 +613,7 @@ impl Render for Editor {
                 v.child(
                     v_flex().gap_1p5().child(group_label).child(
                         Select::new(select)
+                            .bg(cx.theme().group_box)
                             .id("entry-group")
                             .accessibility_label(group_label)
                             .disabled(self.saving),
@@ -744,7 +628,7 @@ impl Render for Editor {
                             .small()
                             .h_7()
                             .icon(IconName::FolderPlus)
-                            .label(l.tr("新建分组", "New group"))
+                            .label(l.tr(Msg::NewGroup))
                             .child(
                                 Icon::new(if self.creating_group {
                                     IconName::ChevronUp
@@ -775,7 +659,7 @@ impl Render for Editor {
                                     Button::new("create-inline-group")
                                         .small()
                                         .h_7()
-                                        .label(l.tr("创建分组", "Create group"))
+                                        .label(l.tr(Msg::CreateGroup))
                                         .disabled(self.saving)
                                         .on_click(
                                             cx.listener(|this, _, w, cx| this.submit(true, w, cx)),
@@ -792,6 +676,7 @@ impl Render for Editor {
                 v.child(
                     v_flex().gap_1p5().child(notes).child(
                         Textarea::new(&self.notes)
+                            .bg(cx.theme().group_box)
                             .aria_label(notes)
                             .disabled(self.saving),
                     ),
@@ -804,11 +689,9 @@ impl Render for Editor {
                         .when(self.tag == "custom", |v| {
                             v.child(
                                 Input::new(&self.tags)
+                                    .bg(cx.theme().group_box)
                                     .id("entry-tags")
-                                    .aria_label(l.tr(
-                                        "自定义标签（以逗号分隔）",
-                                        "Custom tags (comma-separated)",
-                                    ))
+                                    .aria_label(l.tr(Msg::CustomTags))
                                     .disabled(self.saving),
                             )
                         }),

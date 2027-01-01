@@ -4,7 +4,7 @@ mod layout;
 mod tests;
 
 use crate::{
-    locale::Locale,
+    locale::{Locale, Msg},
     models::{
         AppSettings, HttpProxyMode, LanguagePreference, LogLevel, ServerDetailsDisplayMode,
         ServerDetailsQueryMode, ServerListSource, ThemePreference,
@@ -71,6 +71,8 @@ pub(crate) struct Settings {
     checking: Option<Task<()>>,
     testing: Option<Task<()>>,
     operation: Option<Operation>,
+    feedback: Option<(Operation, Task<()>)>,
+    edit_revision: u64,
     error: Option<&'static str>,
     _subscriptions: Vec<Subscription>,
 }
@@ -86,18 +88,15 @@ fn query_mode(draft: &AppSettings) -> ServerDetailsQueryMode {
 
 fn key_placeholder(locale: Locale, saved: bool) -> &'static str {
     if saved {
-        locale.tr("已保存，可输入新 Key", "Saved. Type to replace.")
+        locale.tr(Msg::SavedKeyPlaceholder)
     } else {
-        locale.tr("请输入 API Key", "Enter your API key")
+        locale.tr(Msg::KeyPlaceholder)
     }
 }
 
 fn key_feedback(locale: Locale, error: &AppError) -> &'static str {
     match error {
-        AppError::SteamKeyMissing => locale.tr(
-            "请输入 Steam Web API Key。",
-            "Enter your Steam Web API key.",
-        ),
+        AppError::SteamKeyMissing => locale.tr(Msg::EnterSteamKey),
         _ => locale.error(error),
     }
 }
@@ -136,12 +135,8 @@ impl Settings {
             session,
             source: Picker::new(
                 &[
-                    (
-                        ServerListSource::ThirdParty,
-                        "第三方 API（默认）",
-                        "Third-party API (default)",
-                    ),
-                    (ServerListSource::Steam, "Steam Web API", "Steam Web API"),
+                    (ServerListSource::ThirdParty, Msg::ThirdPartySource),
+                    (ServerListSource::Steam, Msg::SteamSource),
                 ],
                 &draft.server_list_source,
                 l,
@@ -152,7 +147,7 @@ impl Settings {
                         return;
                     }
                     this.draft.server_list_source = source;
-                    this.error = None;
+                    this.edited();
                     this.query
                         .sync(&query_mode(&this.draft), this.locale(cx), w, cx);
                     if source == ServerListSource::Steam {
@@ -164,35 +159,37 @@ impl Settings {
             ),
             query: Picker::new(
                 &[
-                    (ServerDetailsQueryMode::A2sUdp, "A2S UDP", "A2S UDP"),
-                    (ServerDetailsQueryMode::Http, "HTTP 接口", "HTTP API"),
+                    (ServerDetailsQueryMode::A2sUdp, Msg::QueryUdp),
+                    (ServerDetailsQueryMode::Http, Msg::QueryHttp),
                 ],
                 &query_mode(&draft),
                 l,
                 window,
                 cx,
-                |this, value, _, _| this.draft.server_details_query_mode = value,
+                |this, value, _, _| {
+                    this.draft.server_details_query_mode = value;
+                    this.edited();
+                },
             ),
             display: Picker::new(
                 &[
-                    (
-                        ServerDetailsDisplayMode::SidePanel,
-                        "右侧面板",
-                        "Side panel",
-                    ),
-                    (ServerDetailsDisplayMode::Window, "新窗口", "New window"),
+                    (ServerDetailsDisplayMode::SidePanel, Msg::SidePanel),
+                    (ServerDetailsDisplayMode::Window, Msg::SeparateWindow),
                 ],
                 &draft.server_details_display_mode,
                 l,
                 window,
                 cx,
-                |this, value, _, _| this.draft.server_details_display_mode = value,
+                |this, value, _, _| {
+                    this.draft.server_details_display_mode = value;
+                    this.edited();
+                },
             ),
             proxy_mode: Picker::new(
                 &[
-                    (HttpProxyMode::None, "无代理", "No proxy"),
-                    (HttpProxyMode::System, "系统代理", "System proxy"),
-                    (HttpProxyMode::Custom, "自定义代理", "Custom proxy"),
+                    (HttpProxyMode::None, Msg::ProxyOff),
+                    (HttpProxyMode::System, Msg::ProxySystem),
+                    (HttpProxyMode::Custom, Msg::ProxyCustom),
                 ],
                 &draft.http_proxy.mode,
                 l,
@@ -200,46 +197,55 @@ impl Settings {
                 cx,
                 |this, value, _, _| {
                     this.draft.http_proxy.mode = value;
-                    this.error = None;
+                    this.edited();
                 },
             ),
             theme: Picker::new(
                 &[
-                    (ThemePreference::System, "跟随系统", "System"),
-                    (ThemePreference::Light, "浅色", "Light"),
-                    (ThemePreference::Dark, "深色", "Dark"),
+                    (ThemePreference::System, Msg::FollowSystem),
+                    (ThemePreference::Light, Msg::Light),
+                    (ThemePreference::Dark, Msg::Dark),
                 ],
                 &draft.theme,
                 l,
                 window,
                 cx,
-                |this, value, _, _| this.draft.theme = value,
+                |this, value, _, _| {
+                    this.draft.theme = value;
+                    this.edited();
+                },
             ),
             language: Picker::new(
                 &[
-                    (LanguagePreference::System, "跟随系统", "System"),
-                    (LanguagePreference::En, "英文", "English"),
-                    (LanguagePreference::ZhCn, "简体中文", "Chinese (Simplified)"),
+                    (LanguagePreference::System, Msg::FollowSystem),
+                    (LanguagePreference::En, Msg::English),
+                    (LanguagePreference::ZhCn, Msg::SimplifiedChinese),
                 ],
                 &draft.language,
                 l,
                 window,
                 cx,
-                |this, value, _, _| this.draft.language = value,
+                |this, value, _, _| {
+                    this.draft.language = value;
+                    this.edited();
+                },
             ),
             log_level: Picker::new(
                 &[
-                    (LogLevel::Error, "错误", "Error"),
-                    (LogLevel::Warn, "警告", "Warn"),
-                    (LogLevel::Info, "信息", "Info"),
-                    (LogLevel::Debug, "调试", "Debug"),
-                    (LogLevel::Trace, "跟踪", "Trace"),
+                    (LogLevel::Error, Msg::LogError),
+                    (LogLevel::Warn, Msg::LogWarning),
+                    (LogLevel::Info, Msg::LogInfo),
+                    (LogLevel::Debug, Msg::LogDebug),
+                    (LogLevel::Trace, Msg::LogTrace),
                 ],
                 &draft.logging.level,
                 l,
                 window,
                 cx,
-                |this, value, _, _| this.draft.logging.level = value,
+                |this, value, _, _| {
+                    this.draft.logging.level = value;
+                    this.edited();
+                },
             ),
             previous_theme: draft.theme.clone(),
             http: cx.new(|cx| {
@@ -264,6 +270,8 @@ impl Settings {
             checking: None,
             testing: None,
             operation: None,
+            feedback: None,
+            edit_revision: 0,
             error: None,
             _subscriptions: subscriptions,
         };
@@ -277,12 +285,18 @@ impl Settings {
                 ._subscriptions
                 .push(cx.subscribe(input, |this, _, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Change) {
-                        this.error = None;
+                        this.edited();
                         cx.notify();
                     }
                 }));
         }
         settings
+    }
+
+    fn edited(&mut self) {
+        self.edit_revision = self.edit_revision.wrapping_add(1);
+        self.feedback.take();
+        self.error = None;
     }
 
     fn locale(&self, cx: &App) -> Locale {
@@ -314,7 +328,7 @@ impl Settings {
         let key = cx.new(|cx| InputState::new(w, cx).masked(true).placeholder(placeholder));
         let subscription = cx.subscribe(&key, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
-                this.error = None;
+                this.edited();
                 this.key_error = None;
                 cx.notify();
             }
@@ -331,6 +345,7 @@ impl Settings {
     }
 
     pub(crate) fn leave(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.feedback.take();
         self.checking.take();
         self.clear_key(w, cx);
         self.error = None;
@@ -393,26 +408,15 @@ impl Settings {
         let mut proxy = self.draft.http_proxy.clone();
         proxy.custom_url = self.proxy.read(cx).value().trim().to_owned();
         NetworkFields {
-            http: timeout(&self.http).ok_or(l.tr(
-                "HTTP 超时应为 250 到 30000 毫秒的整数。",
-                "HTTP timeout must be a whole number from 250 to 30000 ms.",
-            )),
-            udp: timeout(&self.udp).ok_or(l.tr(
-                "A2S 超时应为 250 到 30000 毫秒的整数。",
-                "A2S timeout must be a whole number from 250 to 30000 ms.",
-            )),
+            http: timeout(&self.http).ok_or(l.tr(Msg::InvalidHttpTimeout)),
+            udp: timeout(&self.udp).ok_or(l.tr(Msg::InvalidA2sTimeout)),
             cache: number(&self.cache)
                 .filter(|v| (1..=3600).contains(v))
-                .ok_or(l.tr(
-                    "Steam 缓存时长应为 1 到 3600 秒的整数。",
-                    "Steam cache duration must be a whole number from 1 to 3600 seconds.",
-                )),
-            proxy: proxy.validate().map(|_| proxy).map_err(|_| {
-                l.tr(
-                    "请输入包含主机名的 HTTP 或 HTTPS 代理地址。",
-                    "Enter an HTTP or HTTPS proxy URL with a host.",
-                )
-            }),
+                .ok_or(l.tr(Msg::InvalidCacheDuration)),
+            proxy: proxy
+                .validate()
+                .map(|_| proxy)
+                .map_err(|_| l.tr(Msg::InvalidProxyUrl)),
         }
     }
 
@@ -437,12 +441,7 @@ impl Settings {
         .then(|| input.trim());
         self.key_error = key
             .filter(|value| hub_core::validate_steam_key(value).is_err())
-            .map(|_| {
-                self.locale(cx).tr(
-                    "Steam Key 必须是 32 位十六进制字符。",
-                    "Steam Key must contain 32 hexadecimal characters.",
-                )
-            });
+            .map(|_| self.locale(cx).tr(Msg::InvalidSteamKey));
         if self.error.is_some() || self.key_error.is_some() {
             cx.notify();
             return None;
@@ -471,15 +470,9 @@ impl Settings {
                 match result {
                     Ok(()) => {
                         let message = if this.session.read(cx).hub.is_isolated() {
-                            l.tr(
-                                "模拟验证通过，未保存 Key。",
-                                "Simulated test passed. Key not saved.",
-                            )
+                            l.tr(Msg::SimulatedKeyTest)
                         } else {
-                            l.tr(
-                                "Steam 连接成功，未保存 Key。",
-                                "Connected to Steam. Key not saved.",
-                            )
+                            l.tr(Msg::SteamTestPassed)
                         };
                         w.push_notification(Notification::success(message), cx);
                     }
@@ -495,6 +488,7 @@ impl Settings {
         if self.locked(cx) {
             return;
         }
+        self.feedback.take();
         let fields = if reload {
             None
         } else {
@@ -505,11 +499,13 @@ impl Settings {
         };
         let changed = fields.as_ref().is_some_and(|(_, key)| key.is_some());
         self.error = None;
-        self.operation = Some(if reload {
+        let operation = if reload {
             Operation::Reload
         } else {
             Operation::Save
-        });
+        };
+        let revision = self.edit_revision;
+        self.operation = Some(operation);
         self.checking.take();
         let (core, runtime) = self.session.update(cx, |s, cx| {
             s.saving = true;
@@ -540,27 +536,54 @@ impl Settings {
             let result = task.await.map_err(failed_task).and_then(|v| v);
             let _ = this.update_in(cx, |this, w, cx| {
                 this.operation = None;
-                this.session.update(cx, |s, cx| {
-                    s.saving = false;
-                    cx.notify();
-                });
                 match result {
                     Ok(settings) => {
+                        let reset = reload.then(|| settings.clone());
+                        let steam = settings.server_list_source == ServerListSource::Steam;
+                        this.previous_theme = settings.theme.clone();
+                        // The cache field is hidden for the third-party source.
+                        // Keep its last committed value for saves in that mode.
+                        this.draft.steam_cache_seconds = settings.steam_cache_seconds;
                         this.session.update(cx, |state, cx| {
-                            state.sync_settings(settings.clone(), false, changed, cx)
+                            state.saving = false;
+                            state.sync_settings(settings, false, changed, cx)
                         });
-                        this.reset(settings, w, cx);
-                        let l = this.locale(cx);
-                        w.push_notification(
-                            Notification::success(if reload {
-                                l.tr("已重新加载设置", "Settings reloaded")
+                        // Keep input entities, undo history and any edits made while the
+                        // save was pending. Only an explicit reload replaces the draft.
+                        if let Some(settings) = reset {
+                            this.reset(settings, w, cx);
+                        } else if steam {
+                            this.has_key = Some(true);
+                            if changed {
+                                this.clear_key(w, cx);
                             } else {
-                                l.tr("设置已保存", "Settings saved")
-                            }),
-                            cx,
-                        );
+                                let placeholder = key_placeholder(this.locale(cx), true);
+                                this.key
+                                    .update(cx, |key, cx| key.set_placeholder(placeholder, w, cx));
+                            }
+                        }
+                        // Keep success feedback in the header. A bottom-center toast
+                        // can intercept the next click on a preference.
+                        if revision == this.edit_revision {
+                            this.feedback = Some((
+                                operation,
+                                cx.spawn(async |this, cx| {
+                                    cx.background_executor()
+                                        .timer(std::time::Duration::from_secs(2))
+                                        .await;
+                                    let _ = this.update(cx, |this, cx| {
+                                        this.feedback.take();
+                                        cx.notify();
+                                    });
+                                }),
+                            ));
+                        }
                     }
                     Err(err) => {
+                        this.session.update(cx, |s, cx| {
+                            s.saving = false;
+                            cx.notify();
+                        });
                         if matches!(err, AppError::KeySavedSettingsFailed) {
                             this.has_key = Some(true);
                             this.clear_key(w, cx);
