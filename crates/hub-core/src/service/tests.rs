@@ -417,7 +417,6 @@ async fn favorite_can_be_created_refreshed_moved_and_deleted() {
         address: "10.0.0.1:27015".to_string(),
         server_id: Some("server10".to_string()),
         group_id: "default".to_string(),
-        custom_name: Some("Alpha shortcut".to_string()),
         notes: "Original notes".to_string(),
         tags: vec!["coop".to_string()],
     };
@@ -432,7 +431,6 @@ async fn favorite_can_be_created_refreshed_moved_and_deleted() {
     assert_eq!(favorites[0].id, favorite.id);
 
     let updated_input = FavoriteInput {
-        custom_name: Some("Updated Alpha".to_string()),
         notes: "Updated notes".to_string(),
         tags: vec!["coop".to_string(), "friends".to_string()],
         ..input
@@ -441,7 +439,6 @@ async fn favorite_can_be_created_refreshed_moved_and_deleted() {
         .await
         .unwrap();
 
-    assert_eq!(updated.custom_name.as_deref(), Some("Updated Alpha"));
     assert_eq!(updated.notes, "Updated notes");
     assert_eq!(
         updated.tags,
@@ -1215,7 +1212,6 @@ async fn save_in_both_lists(hub: &Hub, row: &ServerSnapshot) -> BackupPayload {
         address: row.address.clone(),
         server_id: row.server_id.clone(),
         group_id: "default".into(),
-        custom_name: None,
         notes: String::new(),
         tags: vec![],
     };
@@ -1230,8 +1226,7 @@ async fn save_in_both_lists(hub: &Hub, row: &ServerSnapshot) -> BackupPayload {
 async fn empty_http_names_keep_the_last_server_name_for_favorites_and_details() {
     let (hub, listener) = saved_http_hub().await;
     let row = sample_snapshot("127.0.0.1:27015", "Last known name");
-    let mut data = save_in_both_lists(&hub, &row).await;
-    data.favorites[0].custom_name = Some("Local alias".into());
+    let data = save_in_both_lists(&hub, &row).await;
     let target = SavedServerSnapshotQueryTarget::from(&data.favorites[0]);
     let server = async {
         for _ in 0..2 {

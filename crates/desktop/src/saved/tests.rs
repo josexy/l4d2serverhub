@@ -41,20 +41,21 @@ async fn saved_sort_and_row_actions_use_the_record_id_without_opening_details(
         view(cx, |s, w, cx| Saved::new(SavedList::Favorites, s, w, cx)).await;
     let hub = cx.update(|cx| session.read(cx).hub.clone());
     let (first, second) = rt.block_on(async {
-        let add = |ix, name: &str| {
-            favorites_store::add_favorite(
+        let add = async |ix, name: &str| {
+            let mut snapshot = sandbox::sample(ix);
+            snapshot.name = name.to_owned();
+            favorites_store::add_favorite_with_snapshot(
                 hub.pool(),
                 FavoriteInput {
-                    custom_name: Some(name.to_owned()),
                     notes: format!("Notes {ix}"),
                     ..favorite_input(ix)
                 },
+                Some(&snapshot),
             )
+            .await
+            .unwrap()
         };
-        (
-            add(1, "Map 2").await.unwrap(),
-            add(2, "Map 10").await.unwrap(),
-        )
+        (add(1, "Map 2").await, add(2, "Map 10").await)
     });
     cx.update(|cx| session.update(cx, |s, cx| s.reload(w, cx)));
     until(&rt, cx, |cx| saved.read(cx).rows.len() == 2);
@@ -131,7 +132,10 @@ async fn star_picker_can_create_and_select_a_group_before_saving(cx: &mut TestAp
         let library = &session.read(cx).library;
         let entry = &library.favorites[0];
         assert_eq!(library.groups[1].id, entry.group_id);
-        assert!(entry.custom_name.is_none());
+        assert_eq!(
+            serde_json::to_value(entry).unwrap().get("customName"),
+            Some(&serde_json::Value::Null)
+        );
         assert_eq!(entry.tags, ["coop"]);
         assert_eq!(
             entry.last_snapshot.as_ref().unwrap().mode_tags,
@@ -149,18 +153,22 @@ async fn refresh_shows_the_latest_server_name_for_an_existing_favorite(cx: &mut 
     let current = sandbox::sample(6);
     let mut old = current.clone();
     old.name = "Old name".into();
-    // Older versions copied the server name into the custom name when starring.
-    let entry = rt
-        .block_on(favorites_store::add_favorite_with_snapshot(
-            hub.pool(),
-            FavoriteInput {
-                custom_name: Some(old.name.clone()),
-                notes: "Weekend".into(),
-                ..favorite_input(6)
-            },
-            Some(&old),
-        ))
-        .unwrap();
+    let entry = rt.block_on(async {
+        let entry =
+            favorites_store::add_favorite_with_snapshot(hub.pool(), favorite_input(6), Some(&old))
+                .await
+                .unwrap();
+        // Older versions copied the server name into customName when starring.
+        let backup = hub_core::import_export::export_data(hub.pool())
+            .await
+            .unwrap();
+        let mut json = serde_json::to_value(backup).unwrap();
+        json["favorites"][0]["customName"] = old.name.clone().into();
+        hub.import(serde_json::from_value(json).unwrap())
+            .await
+            .unwrap();
+        entry
+    });
     cx.update(|cx| session.update(cx, |s, cx| s.reload(handle, cx)));
     until(&rt, cx, |cx| saved.read(cx).rows.len() == 1);
     frame(cx, handle, |w, _| {
@@ -180,18 +188,13 @@ async fn refresh_shows_the_latest_server_name_for_an_existing_favorite(cx: &mut 
         assert_eq!(row.name(), current.name);
         assert_eq!(row.target.fallback_name.as_ref(), Some(&current.name));
         assert!(row.matches("城镇", Locale::Zh));
-        assert!(row.matches("old name", Locale::En));
-        let stored = &session.read(cx).library.favorites[0];
-        assert_eq!(stored.custom_name, entry.custom_name);
-        assert_eq!(stored.notes, entry.notes);
+        assert!(!row.matches("old name", Locale::En));
         assert_eq!(
             w.find(format!("saved-{}", entry.id)).label(),
-            Some(format!("{} · {} · {}", current.name, old.name, current.address).as_str())
+            Some(format!("{} · {}", current.name, current.address).as_str())
         );
-        let name = w.find(format!("name-{}", entry.id));
-        let notes = w.find(format!("notes-{}", entry.id));
-        assert!(name.visible() && notes.visible());
-        assert!(name.bounds().bottom() <= notes.bounds().top());
+        assert!(w.find(format!("name-{}", entry.id)).visible());
+        assert!(w.try_find(format!("notes-{}", entry.id)).is_none());
     });
 }
 
@@ -226,6 +229,9 @@ async fn favorite_validation_stays_visible_above_actions_in_a_short_window(
     let (_rt, handle, _, _) = view(cx, |s, w, cx| Saved::new(SavedList::Favorites, s, w, cx)).await;
     cx.simulate_window_resize(handle, size(px(760.), px(520.)));
     click(cx, handle, "add-entry");
+    frame(cx, handle, |w, _| {
+        assert!(w.try_find("entry-name").is_none())
+    });
     fill(cx, handle, "entry-address", "127.0.0.1:0");
     frame(cx, handle, |w, cx| w.press("enter", cx));
     frame(cx, handle, |w, cx| {
@@ -306,10 +312,13 @@ async fn group_edit_duplicate_and_confirmed_removal_use_real_dialogs(cx: &mut Te
         entry.id.clone()
     });
     click(cx, handle, format!("saved-edit-{id}"));
-    fill(cx, handle, "entry-name", "新名称");
+    frame(cx, handle, |w, _| {
+        assert!(w.try_find("entry-name").is_none())
+    });
+    fill(cx, handle, "entry-tags", "常用, 周末");
     click(cx, handle, "save-entry");
     until(&rt, cx, |cx| {
-        session.read(cx).library.favorites[0].custom_name.as_deref() == Some("新名称")
+        session.read(cx).library.favorites[0].tags == ["常用", "周末"]
     });
     click(cx, handle, "add-entry");
     fill(cx, handle, "entry-address", "127.0.0.1:27015");
@@ -341,7 +350,6 @@ async fn selection_is_page_local_but_refresh_includes_the_whole_group(cx: &mut T
                     address: sandbox::sample(ix).address,
                     server_id: None,
                     group_id: "default".into(),
-                    custom_name: None,
                     notes: String::new(),
                     tags: vec![],
                 },
@@ -451,7 +459,6 @@ async fn missing_snapshot_is_resolved_before_join_and_cleanup_rechecks_the_entir
                     address,
                     server_id: None,
                     group_id: "default".into(),
-                    custom_name: None,
                     notes: String::new(),
                     tags: vec![],
                 },
@@ -520,7 +527,6 @@ fn favorite_input(ix: usize) -> FavoriteInput {
         address: sandbox::sample(ix).address,
         server_id: None,
         group_id: "default".into(),
-        custom_name: None,
         notes: String::new(),
         tags: vec![],
     }
@@ -544,13 +550,7 @@ async fn detail_timer_preserves_open_deletion_and_direct_unstar(cx: &mut TestApp
         view(cx, |s, w, cx| Saved::new(SavedList::Favorites, s, w, cx)).await;
     let hub = cx.update(|cx| session.read(cx).hub.clone());
     let favorite = rt
-        .block_on(favorites_store::add_favorite(
-            hub.pool(),
-            FavoriteInput {
-                custom_name: Some("My favorite".into()),
-                ..favorite_input(1)
-            },
-        ))
+        .block_on(favorites_store::add_favorite(hub.pool(), favorite_input(1)))
         .unwrap();
     cx.update(|cx| session.update(cx, |s, cx| s.reload(handle, cx)));
     until(&rt, cx, |cx| saved.read(cx).rows.len() == 1);
@@ -576,10 +576,6 @@ async fn detail_timer_preserves_open_deletion_and_direct_unstar(cx: &mut TestApp
     });
     frame(cx, handle, |w, cx| {
         assert!(w.has_active_dialog(cx));
-        assert_eq!(
-            session.read(cx).library.favorites[0].custom_name,
-            favorite.custom_name
-        );
         assert_eq!(
             session.read(cx).library.favorites[0].updated_at,
             favorite.updated_at
@@ -611,7 +607,7 @@ async fn detail_timer_preserves_open_deletion_and_direct_unstar(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
-async fn old_delete_dialog_refuses_a_renamed_favorite(cx: &mut TestAppContext) {
+async fn old_delete_dialog_refuses_an_edited_favorite(cx: &mut TestAppContext) {
     let (rt, handle, saved, session) =
         view(cx, |s, w, cx| Saved::new(SavedList::Favorites, s, w, cx)).await;
     let hub = cx.update(|cx| session.read(cx).hub.clone());
@@ -622,7 +618,7 @@ async fn old_delete_dialog_refuses_a_renamed_favorite(cx: &mut TestAppContext) {
     until(&rt, cx, |cx| saved.read(cx).rows.len() == 1);
     click(cx, handle, format!("saved-delete-{}", favorite.id));
     let mut input = favorite_input(1);
-    input.custom_name = Some("edited".into());
+    input.notes = "edited".into();
     rt.block_on(favorites_store::update_favorite(
         hub.pool(),
         favorite.id,
@@ -635,7 +631,7 @@ async fn old_delete_dialog_refuses_a_renamed_favorite(cx: &mut TestAppContext) {
     });
     frame(cx, handle, |w, cx| {
         assert_dialog_contains(w, cx, "记录已变更", "Records changed");
-        assert_eq!(saved.read(cx).rows[0].name(), "edited");
+        assert_eq!(saved.read(cx).rows[0].notes, "edited");
         w.press("escape", cx);
     });
 }

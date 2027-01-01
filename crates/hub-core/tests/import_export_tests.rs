@@ -29,8 +29,7 @@ async fn seed_existing_data(pool: &sqlx::SqlitePool) -> (FavoriteGroup, Favorite
             address: "127.0.0.1:27016".to_string(),
             server_id: None,
             group_id: existing_group.id.clone(),
-            custom_name: Some("Keep me".to_string()),
-            notes: String::new(),
+            notes: "Keep me".to_string(),
             tags: Vec::new(),
         },
     )
@@ -75,7 +74,6 @@ async fn steam_preferences_and_query_port_round_trip_without_credentials() {
         address: snapshot.address.clone(),
         server_id: None,
         group_id: "default".into(),
-        custom_name: None,
         notes: String::new(),
         tags: vec![],
     };
@@ -113,6 +111,36 @@ async fn steam_preferences_and_query_port_round_trip_without_credentials() {
 }
 
 #[tokio::test]
+async fn legacy_favorite_names_survive_edits_but_never_supply_query_names() {
+    use hub_core::models::SavedServerSnapshotQueryTarget;
+    let pool = memory_pool().await;
+    let mut backup = export_data(&pool).await.unwrap();
+    let mut old = favorite("legacy", "127.0.0.1:27015", "default");
+    old.last_snapshot = None;
+    backup.favorites.push(old);
+    let data = import_data(&pool, backup).await.unwrap();
+    let entry = &data.favorites[0];
+    let target = SavedServerSnapshotQueryTarget::from(entry);
+    assert!(target.fallback_name.is_none());
+    hub_core::favorites_store::update_favorite(
+        &pool,
+        entry.id.clone(),
+        FavoriteInput {
+            address: entry.address.clone(),
+            group_id: entry.group_id.clone(),
+            server_id: None,
+            notes: "New notes".into(),
+            tags: vec![],
+        },
+    )
+    .await
+    .unwrap();
+    let json = serde_json::to_value(export_data(&pool).await.unwrap()).unwrap();
+    assert_eq!(json["favorites"][0]["customName"], "Imported favorite");
+    assert_eq!(json["favorites"][0]["notes"], "New notes");
+}
+
+#[tokio::test]
 async fn invalid_cache_duration_does_not_replace_data() {
     let pool = memory_pool().await;
     let (group, favorite) = seed_existing_data(&pool).await;
@@ -142,7 +170,6 @@ async fn backup_payload_round_trips_between_databases() {
         address: "127.0.0.1:27015".to_string(),
         server_id: Some("server-test".to_string()),
         group_id: group.id.clone(),
-        custom_name: Some("Local test".to_string()),
         notes: "Good config".to_string(),
         tags: vec!["coop".to_string(), "friends".to_string()],
     };

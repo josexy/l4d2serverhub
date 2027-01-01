@@ -77,9 +77,7 @@ impl From<&Favorite> for Target {
                 .last_snapshot
                 .as_ref()
                 .filter(|s| !s.name.trim().is_empty() && s.validate_for(&row.address).is_ok())
-                .map(|s| &s.name)
-                .or(row.custom_name.as_ref())
-                .cloned(),
+                .map(|s| s.name.clone()),
             fallback_snapshot: row.last_snapshot.clone(),
         }
     }

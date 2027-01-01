@@ -162,6 +162,7 @@ async fn release_workload(cx: &mut TestAppContext) {
                 address: sandbox::sample(ix).address,
                 server_id: None,
                 group_id: "default".into(),
+                #[expect(deprecated, reason = "Required field in JSON v1 fixtures")]
                 custom_name: None,
                 notes: String::new(),
                 tags: vec![],

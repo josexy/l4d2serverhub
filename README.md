@@ -22,7 +22,7 @@ L4D2 Server Hub is a desktop server browser and launcher for Left 4 Dead 2, buil
 
 - **Server browser** — search by name, filter by player activity, official or third-party maps, and game mode; sort results and apply custom IP/text allowlists and blocklists.
 - **Server details** — inspect server information and player lists in a side panel or a separate window. Keep the detail view open to receive a free-slot reminder or connect automatically.
-- **Favorites** — save servers into groups, add custom names, notes, and tags, and move or remove multiple entries at once.
+- **Favorites** — server names update on refresh. Organize servers into groups, add notes and tags, and move or remove multiple entries at once.
 - **History** — revisit recently connected servers and reuse previous searches.
 - **Direct queries** — refresh known servers through Source A2S UDP, or use the upstream HTTP query mode.
 - **Appearance** — English and Simplified Chinese; system, light, and dark themes. The sidebar theme shortcut saves your choice and stays in sync with Settings.

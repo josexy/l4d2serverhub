@@ -19,7 +19,6 @@ async fn sample_backup_json() -> String {
             address: row.address.clone(),
             server_id: row.server_id.clone(),
             group_id: id.into(),
-            custom_name: None,
             notes: String::new(),
             tags: vec![],
         };

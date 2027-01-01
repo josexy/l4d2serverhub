@@ -216,7 +216,6 @@ async fn favorite_can_be_created_listed_updated_and_deleted() {
         address: "127.0.0.1:27015".to_string(),
         server_id: Some("server-local".to_string()),
         group_id: group.id.clone(),
-        custom_name: Some("Local test".to_string()),
         notes: "Good config".to_string(),
         tags: vec!["coop".to_string()],
     };
@@ -233,7 +232,6 @@ async fn favorite_can_be_created_listed_updated_and_deleted() {
     assert_eq!(favorites.len(), 1);
 
     let updated_input = hub_core::models::FavoriteInput {
-        custom_name: Some("Updated local test".to_string()),
         notes: "Updated config".to_string(),
         tags: vec!["coop".to_string(), "friends".to_string()],
         ..input
@@ -242,7 +240,7 @@ async fn favorite_can_be_created_listed_updated_and_deleted() {
         hub_core::favorites_store::update_favorite(&pool, favorite.id.clone(), updated_input)
             .await
             .unwrap();
-    assert_eq!(updated.custom_name.as_deref(), Some("Updated local test"));
+    assert_eq!(updated.notes, "Updated config");
     assert_eq!(
         updated.tags,
         vec!["coop".to_string(), "friends".to_string()]
@@ -277,7 +275,6 @@ async fn favorite_store_rejects_invalid_addresses_on_create_and_update() {
         address: "127.0.0.1:27015".to_string(),
         server_id: None,
         group_id: group.id.clone(),
-        custom_name: None,
         notes: String::new(),
         tags: Vec::new(),
     };
@@ -326,7 +323,6 @@ async fn favorite_addresses_are_unique_within_each_group() {
         address: "127.0.0.1:27015".to_string(),
         server_id: None,
         group_id: group_a.id.clone(),
-        custom_name: None,
         notes: String::new(),
         tags: Vec::new(),
     };
@@ -373,7 +369,6 @@ async fn group_delete_rejects_default_and_cascades_group_favorites() {
         address: "127.0.0.1:27016".to_string(),
         server_id: None,
         group_id: group.id.clone(),
-        custom_name: None,
         notes: String::new(),
         tags: Vec::new(),
     };
@@ -410,7 +405,6 @@ async fn favorites_can_be_moved_to_another_group_atomically() {
             address: "127.0.0.1:27015".to_string(),
             server_id: None,
             group_id: source_group.id.clone(),
-            custom_name: None,
             notes: String::new(),
             tags: Vec::new(),
         },
@@ -423,7 +417,6 @@ async fn favorites_can_be_moved_to_another_group_atomically() {
             address: "127.0.0.1:27016".to_string(),
             server_id: None,
             group_id: source_group.id.clone(),
-            custom_name: None,
             notes: String::new(),
             tags: Vec::new(),
         },
@@ -436,7 +429,6 @@ async fn favorites_can_be_moved_to_another_group_atomically() {
             address: "127.0.0.1:27017".to_string(),
             server_id: None,
             group_id: source_group.id.clone(),
-            custom_name: None,
             notes: String::new(),
             tags: Vec::new(),
         },
@@ -499,7 +491,6 @@ async fn favorite_move_rejects_target_group_address_conflicts_without_changes() 
             address: "127.0.0.1:27015".to_string(),
             server_id: None,
             group_id: source_group.id.clone(),
-            custom_name: None,
             notes: String::new(),
             tags: Vec::new(),
         },
@@ -512,7 +503,6 @@ async fn favorite_move_rejects_target_group_address_conflicts_without_changes() 
             address: "127.0.0.1:27015".to_string(),
             server_id: None,
             group_id: target_group.id.clone(),
-            custom_name: None,
             notes: String::new(),
             tags: Vec::new(),
         },
@@ -550,7 +540,6 @@ async fn favorite_move_rejects_missing_group_without_changes() {
             address: "127.0.0.1:27015".to_string(),
             server_id: None,
             group_id: "default".to_string(),
-            custom_name: None,
             notes: String::new(),
             tags: Vec::new(),
         },
@@ -584,7 +573,6 @@ async fn favorite_move_rejects_missing_favorite_without_partial_changes() {
             address: "127.0.0.1:27015".to_string(),
             server_id: None,
             group_id: "default".to_string(),
-            custom_name: None,
             notes: String::new(),
             tags: Vec::new(),
         },
@@ -630,7 +618,6 @@ async fn favorite_snapshot_update_persists_snapshot_and_server_id() {
         address: "127.0.0.1:27015".to_string(),
         server_id: None,
         group_id: "default".to_string(),
-        custom_name: None,
         notes: String::new(),
         tags: Vec::new(),
     };

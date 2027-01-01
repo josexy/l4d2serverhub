@@ -44,6 +44,7 @@ pub fn favorite(id: &str, address: &str, group_id: &str) -> Favorite {
         address: address.to_string(),
         server_id: Some("server-test".to_string()),
         group_id: group_id.to_string(),
+        #[expect(deprecated, reason = "Exercise JSON v1 backups with a legacy name")]
         custom_name: Some("Imported favorite".to_string()),
         notes: "Imported notes".to_string(),
         tags: vec!["coop".to_string(), "friends".to_string()],

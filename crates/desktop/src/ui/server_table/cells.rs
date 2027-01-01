@@ -89,11 +89,6 @@ fn name_cell(
     let detail = match layout {
         Layout::Public => return name.into_any_element(),
         Layout::History if row.count > 1 => Some(l.connections(row.count)),
-        Layout::Favorites if let Some(alias) = row.custom_name => Some(if row.notes.is_empty() {
-            alias.to_owned()
-        } else {
-            format!("{alias} · {}", row.notes)
-        }),
         _ => (!row.notes.is_empty()).then(|| row.notes.to_owned()),
     };
     v_flex()

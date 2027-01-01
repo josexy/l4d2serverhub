@@ -194,16 +194,15 @@ pub async fn add_favorite_with_snapshot(
 
     sqlx::query(
         "INSERT INTO favorites (
-             id, address, server_id, group_id, custom_name, notes, tags_json,
+             id, address, server_id, group_id, notes, tags_json,
              last_snapshot_json, created_at, updated_at, last_connected_at
          )
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
     )
     .bind(&id)
     .bind(&address)
     .bind(&input.server_id)
     .bind(&input.group_id)
-    .bind(&input.custom_name)
     .bind(&input.notes)
     .bind(tags_json)
     .bind(snapshot_json)
@@ -233,14 +232,12 @@ pub async fn update_favorite(
              server_id = CASE WHEN address = ?1 THEN COALESCE(?2, server_id) ELSE NULL END,
              last_snapshot_json = CASE WHEN address = ?1 THEN last_snapshot_json ELSE NULL END,
              last_connected_at = CASE WHEN address = ?1 THEN last_connected_at ELSE NULL END,
-             group_id = ?3, custom_name = ?4, notes = ?5,
-             tags_json = ?6, updated_at = ?7
-         WHERE id = ?8",
+             group_id = ?3, notes = ?4, tags_json = ?5, updated_at = ?6
+         WHERE id = ?7",
     )
     .bind(&address)
     .bind(&input.server_id)
     .bind(&input.group_id)
-    .bind(&input.custom_name)
     .bind(&input.notes)
     .bind(tags_json)
     .bind(format_time(Utc::now()))
@@ -505,6 +502,7 @@ fn favorite_from_row(row: sqlx::sqlite::SqliteRow) -> AppResult<Favorite> {
         address,
         server_id: row.try_get("server_id").map_err(database_error)?,
         group_id: row.try_get("group_id").map_err(database_error)?,
+        #[expect(deprecated, reason = "Preserve legacy names when exporting JSON v1")]
         custom_name: row.try_get("custom_name").map_err(database_error)?,
         notes: row.try_get("notes").map_err(database_error)?,
         tags: serde_json::from_str(&tags_json).map_err(database_error)?,

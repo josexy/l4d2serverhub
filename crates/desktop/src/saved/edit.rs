@@ -115,7 +115,7 @@ struct Editor {
     intent: Intent,
     group: Option<Entity<SelectState<Vec<Choice>>>>,
     address: Entity<InputState>,
-    name: Entity<InputState>,
+    group_name: Entity<InputState>,
     notes: Entity<TextareaState>,
     tags: Entity<InputState>,
     mode: Option<Picker<&'static str>>,
@@ -189,21 +189,13 @@ pub(super) fn open(
         } else {
             None
         };
-        let name = if let Intent::Group(Some(g)) = &intent {
-            g.name.clone()
-        } else {
-            existing
-                .and_then(|f| f.custom_name.clone())
-                .unwrap_or_default()
-        };
-        let name = cx.new(|cx| {
+        let group_name = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder(if matches!(intent, Intent::Favorite(_)) {
-                    l.tr(Msg::OptionalName)
-                } else {
-                    l.tr(Msg::ExampleGroup)
+                .placeholder(l.tr(Msg::ExampleGroup))
+                .default_value(match &intent {
+                    Intent::Group(Some(g)) => g.name.clone(),
+                    _ => String::new(),
                 })
-                .default_value(name)
         });
         let address = cx.new(|cx| {
             InputState::new(window, cx)
@@ -258,7 +250,7 @@ pub(super) fn open(
             intent,
             group,
             address,
-            name,
+            group_name,
             notes,
             tags,
             error: None,
@@ -285,7 +277,8 @@ pub(super) fn open(
                 .child(editor.clone())
                 .on_ok(move |_, w, cx| {
                     submit.update(cx, |e, cx| {
-                        let inline = e.creating_group && !e.name.read(cx).value().trim().is_empty();
+                        let inline =
+                            e.creating_group && !e.group_name.read(cx).value().trim().is_empty();
                         e.submit(inline, w, cx);
                     });
                     false
@@ -315,7 +308,8 @@ impl Editor {
                 state.set_selected_value(id, w, cx);
             });
         }
-        self.name.update(cx, |input, cx| input.set_value("", w, cx));
+        self.group_name
+            .update(cx, |input, cx| input.set_value("", w, cx));
         self.creating_group = false;
         self.saving = false;
         cx.notify();
@@ -391,7 +385,7 @@ impl Editor {
             .as_ref()
             .and_then(|select| select.read(cx).selected_value().cloned())
             .unwrap_or_default();
-        let name = self.name.read(cx).value().trim().to_owned();
+        let name = self.group_name.read(cx).value().trim().to_owned();
         let address = if let Intent::Pick(target) = &self.intent {
             target.address.clone()
         } else {
@@ -508,7 +502,6 @@ async fn save(
             let input = FavoriteInput {
                 address,
                 group_id: group,
-                custom_name: (!name.is_empty()).then_some(name),
                 notes,
                 tags,
                 server_id: None,
@@ -525,7 +518,6 @@ async fn save(
             let input = FavoriteInput {
                 address,
                 group_id: group,
-                custom_name: None,
                 server_id: target.server_id.clone(),
                 notes: String::new(),
                 tags: target
@@ -580,11 +572,7 @@ impl Render for Editor {
         let group = matches!(self.intent, Intent::Group(_));
         let address = l.tr(Msg::Address);
         let group_label = l.tr(Msg::Group);
-        let name = if group || matches!(self.intent, Intent::Pick(_)) {
-            l.tr(Msg::GroupName)
-        } else {
-            l.tr(Msg::CustomName)
-        };
+        let group_name = l.tr(Msg::GroupName);
         let tags = l.tr(Msg::Tags);
         let notes = l.tr(Msg::Notes);
         let input = |id: &'static str, label: &'static str, state: &Entity<InputState>| {
@@ -648,7 +636,7 @@ impl Render for Editor {
                             .border_color(cx.theme().border)
                             .rounded(cx.theme().radius)
                             .gap_2()
-                            .child(input("entry-name", name, &self.name))
+                            .child(input("entry-name", group_name, &self.group_name))
                             .child(
                                 h_flex().justify_end().child(
                                     Button::new("create-inline-group")
@@ -664,8 +652,8 @@ impl Render for Editor {
                     )
                 })
             })
-            .when(favorite || group, |v| {
-                v.child(input("entry-name", name, &self.name))
+            .when(group, |v| {
+                v.child(input("entry-name", group_name, &self.group_name))
             })
             .when_some(self.mode.as_ref(), |v, mode| {
                 v.child(

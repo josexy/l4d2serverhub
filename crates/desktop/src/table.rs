@@ -94,7 +94,6 @@ impl Sort {
 pub(crate) struct ServerRow<'a> {
     pub(crate) id: &'a str,
     pub(crate) name: &'a str,
-    pub(crate) custom_name: Option<&'a str>,
     pub(crate) address: &'a str,
     pub(crate) snapshot: Option<&'a ServerSnapshot>,
     pub(crate) map: &'a str,
@@ -110,7 +109,6 @@ impl<'a> From<&'a ServerSnapshot> for ServerRow<'a> {
         Self {
             id: &row.address,
             name: &row.name,
-            custom_name: None,
             address: &row.address,
             snapshot: Some(row),
             map: &row.map,

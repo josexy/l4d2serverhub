@@ -462,6 +462,7 @@ pub struct Favorite {
     #[serde(deserialize_with = "deserialize_required_option")]
     pub server_id: Option<String>,
     pub group_id: String,
+    #[deprecated(note = "Retained only for SQLite and JSON v1 backup compatibility")]
     #[serde(deserialize_with = "deserialize_required_option")]
     pub custom_name: Option<String>,
     pub notes: String,
@@ -481,7 +482,6 @@ pub struct FavoriteInput {
     #[serde(default)]
     pub server_id: Option<String>,
     pub group_id: String,
-    pub custom_name: Option<String>,
     pub notes: String,
     pub tags: Vec<String>,
 }

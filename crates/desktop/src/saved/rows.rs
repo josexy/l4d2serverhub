@@ -11,7 +11,6 @@ pub(super) struct Row {
     pub id: String,
     pub records: Vec<SavedRecord>,
     pub target: Target,
-    pub custom_name: Option<String>,
     pub notes: String,
     pub tags: Vec<String>,
     pub connected: Option<DateTime<Utc>>,
@@ -26,7 +25,6 @@ impl From<&Favorite> for Row {
             id: f.id.clone(),
             records: vec![f.into()],
             target: f.into(),
-            custom_name: f.custom_name.clone().filter(|s| !s.trim().is_empty()),
             notes: f.notes.clone(),
             tags: f.tags.clone(),
             connected: f.last_connected_at,
@@ -39,14 +37,9 @@ impl From<&Favorite> for Row {
 
 impl<'a> From<&'a Row> for ServerRow<'a> {
     fn from(row: &'a Row) -> Self {
-        let name = row.name();
         Self {
             id: &row.id,
-            name,
-            custom_name: row
-                .custom_name
-                .as_deref()
-                .filter(|n| n.trim() != name.trim()),
+            name: row.name(),
             address: &row.target.address,
             snapshot: row.snapshot(),
             map: row.map(),
@@ -89,7 +82,6 @@ impl Row {
         query.is_empty()
             || [
                 self.name(),
-                self.custom_name.as_deref().unwrap_or_default(),
                 &self.target.address,
                 self.map(),
                 &self.notes,
@@ -146,7 +138,6 @@ pub(super) fn history(records: &[HistoryRecord]) -> Vec<Row> {
                 id: record.id.clone(),
                 records: vec![record.into()],
                 target,
-                custom_name: None,
                 notes: String::new(),
                 tags: vec![],
                 connected: Some(record.connected_at),

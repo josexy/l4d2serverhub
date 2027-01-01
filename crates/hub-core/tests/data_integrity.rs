@@ -110,7 +110,6 @@ async fn edited_game_address_clears_stale_id_and_port_and_rejects_late_results()
             address: " 127.0.0.1:27017 ".into(),
             server_id: old.server_id.clone(),
             group_id: old.group_id.clone(),
-            custom_name: None,
             notes: "new".into(),
             tags: vec![],
         },
@@ -281,7 +280,6 @@ async fn duplicate_progress_edit_import_and_source_switch_cannot_overwrite_saved
         address: addr,
         server_id: None,
         group_id: original[0].group_id.clone(),
-        custom_name: Some("Edited".into()),
         notes: "Keep".into(),
         tags: vec![],
     };
@@ -359,7 +357,6 @@ async fn group_confirmation_rolls_back_when_members_change_without_a_count_chang
         address: address.to_owned(),
         group_id: group.id.clone(),
         server_id: None,
-        custom_name: None,
         notes: String::new(),
         tags: vec![],
     };
@@ -711,8 +708,7 @@ async fn favorite_confirmation_survives_snapshot_but_rejects_content_edits() {
             address: other.address.clone(),
             group_id: other.group_id.clone(),
             server_id: None,
-            custom_name: Some("renamed".into()),
-            notes: String::new(),
+            notes: "Updated notes".into(),
             tags: vec![],
         },
     )

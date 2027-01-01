@@ -283,6 +283,10 @@ async fn insert_groups(
     Ok(())
 }
 
+#[expect(
+    deprecated,
+    reason = "Restore the legacy customName field from JSON v1"
+)]
 async fn insert_favorites(
     tx: &mut Transaction<'_, Sqlite>,
     favorites: &[Favorite],
