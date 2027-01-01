@@ -296,6 +296,32 @@ async fn page_navigation_retains_each_search_and_unsaved_settings(cx: &mut TestA
 }
 
 #[gpui_kit::test]
+async fn tray_receives_the_effective_theme_once_per_change(cx: &mut TestAppContext) {
+    use std::{cell::RefCell, rc::Rc};
+
+    let (rt, w, shell, session) = view(cx, Shell::new).await;
+    let modes = Rc::new(RefCell::new(Vec::new()));
+    let events = modes.clone();
+    let _observer = cx.update(|cx| {
+        shell.update(cx, |_, cx| {
+            crate::platform::observe_menu_theme(cx, move |dark| events.borrow_mut().push(dark))
+        })
+    });
+    assert_eq!(&*modes.borrow(), &[true]);
+    // Default dark -> system -> explicit light -> explicit dark. The test
+    // platform's appearance may match either explicit preference.
+    for _ in 0..3 {
+        click(cx, w, "theme");
+        until(&rt, cx, |cx| !session.read(cx).saving);
+        cx.update(|cx| assert_eq!(modes.borrow().last().copied(), Some(cx.theme().is_dark())));
+    }
+    navigate(cx, w, "settings");
+    click(cx, w, "save-settings");
+    until(&rt, cx, |cx| !session.read(cx).saving);
+    assert_eq!(&*modes.borrow(), &[true, false, true]);
+}
+
+#[gpui_kit::test]
 async fn theme_language_and_copy_follow_the_main_window_without_reopening_details(
     cx: &mut TestAppContext,
 ) {

@@ -78,6 +78,25 @@ fn request_close(tray: Option<&Tray>, w: &mut Window, cx: &mut App) {
     cx.quit();
 }
 
+// Observe the effective Kit mode so manual and system changes share the
+// same path, including a switch while the main window is hidden.
+#[cfg(any(windows, test))]
+pub(crate) fn observe_menu_theme<V: 'static>(
+    cx: &mut Context<V>,
+    mut apply: impl FnMut(bool) + 'static,
+) -> Subscription {
+    use gpui_kit::component::{ActiveTheme, Theme};
+    let mut dark = cx.theme().is_dark();
+    apply(dark);
+    cx.observe_global::<Theme>(move |_, cx| {
+        let next = cx.theme().is_dark();
+        if dark != next {
+            dark = next;
+            apply(dark);
+        }
+    })
+}
+
 impl Platform {
     pub(crate) fn attach<V: Render>(
         session: Entity<Session>,
@@ -89,7 +108,7 @@ impl Platform {
         cx: &mut Context<V>,
     ) -> Self {
         let s = session.read(cx);
-        let labels = tray_labels(&s.settings.language);
+        let mut labels = tray_labels(&s.settings.language);
         let tray = enabled
             .then(|| Tray::new(labels, sender).ok().map(Rc::new))
             .flatten();
@@ -101,12 +120,25 @@ impl Platform {
         };
         observe(window);
         let bounds = cx.observe_window_bounds(window, move |_, w, _| observe(w));
-        let translated = tray.clone();
-        let prefs = cx.subscribe(&session, move |_, session, _: &PreferencesChanged, cx| {
-            if let Some(tray) = &translated {
-                tray.update(tray_labels(&session.read(cx).settings.language));
+        let mut subscriptions = vec![bounds];
+        if let Some(icon) = &tray {
+            #[cfg(windows)]
+            {
+                let themed = icon.clone();
+                subscriptions.push(observe_menu_theme(cx, move |dark| themed.set_dark(dark)));
             }
-        });
+            let translated = icon.clone();
+            subscriptions.push(cx.subscribe(
+                &session,
+                move |_, session, _: &PreferencesChanged, cx| {
+                    let next = tray_labels(&session.read(cx).settings.language);
+                    if labels != next {
+                        translated.update(next);
+                        labels = next;
+                    }
+                },
+            ));
+        }
         let close = tray.clone();
         window.on_window_should_close(cx, move |w, cx| {
             request_close(close.as_deref(), w, cx);
@@ -115,7 +147,7 @@ impl Platform {
         Self {
             tray,
             _listener: listen(receive, window, cx, |_, cx| cx.quit()),
-            _subscriptions: vec![bounds, prefs],
+            _subscriptions: subscriptions,
         }
     }
 

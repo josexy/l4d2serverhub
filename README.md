@@ -69,7 +69,7 @@ To connect to a server, you need a working Steam and Left 4 Dead 2 installation 
 4. Use **History** to return to previously connected servers.
 5. Open **Settings** to configure language, query methods, timeouts, proxy, and backups. The icon below **About** cycles through system, light, and dark themes.
 
-Closing the main window hides the app to the system tray. Use the tray menu to reopen it or quit.
+Closing the main window hides the app to the system tray. Use the tray menu to reopen it or quit. On supported Windows versions the menu follows the app’s light or dark appearance.
 
 ## Data and networking
 

@@ -1,3 +1,6 @@
+#[cfg(windows)]
+mod windows;
+
 use super::{Command, Sender};
 use crate::{locale::TrayLabels, window::NAME};
 
@@ -68,6 +71,10 @@ mod native {
                 show,
                 quit,
             })
+        }
+        #[cfg(windows)]
+        pub(crate) fn set_dark(&self, dark: bool) {
+            super::windows::set_menu_theme(self._icon.window_handle(), dark);
         }
         pub(crate) fn update(&self, labels: TrayLabels) {
             self.show.set_text(labels.open_main);
