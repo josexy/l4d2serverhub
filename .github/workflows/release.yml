@@ -10,7 +10,7 @@ on:
         required: true
         type: string
       draft:
-        description: Create the release as a draft
+        description: Keep the verified draft for manual publication
         required: true
         default: true
         type: boolean
@@ -33,6 +33,7 @@ env:
 
 jobs:
   validate:
+    if: github.event_name != 'push' || !github.event.deleted
     runs-on: ubuntu-24.04
     outputs:
       commit: ${{ steps.checkout.outputs.commit }}
@@ -117,7 +118,7 @@ jobs:
           if-no-files-found: error
 
   publish-release:
-    needs: build-release
+    needs: [validate, build-release]
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -132,8 +133,10 @@ jobs:
         shell: bash
         run: |
           base="L4D2-Server-Hub-$RELEASE_TAG"
+          shopt -s dotglob
           assets=(*)
           test "${#assets[@]}" -eq 10
+          for file in "${assets[@]}"; do [[ -f "$file" && ! -L "$file" ]]; done
           verify_packages() {
             local manifest="SHA256SUMS-$1.txt"
             shift
@@ -145,13 +148,17 @@ jobs:
           verify_packages Windows-x64 "$base"-Windows-x64{.msi,-Portable.zip}
           verify_packages macOS-universal "$base"-macOS-universal.{dmg,zip}
           verify_packages Linux-x64 "$base"-Linux-x64.{deb,rpm,AppImage}
-      - uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ env.RELEASE_TAG }}
-          name: L4D2 Server Hub ${{ env.RELEASE_TAG }}
-          draft: ${{ github.event_name == 'workflow_dispatch' && inputs.draft }}
-          prerelease: ${{ inputs.prerelease || contains(env.RELEASE_TAG, '-') }}
-          body: |
+          sha256sum --binary -- "${assets[@]}" | sed 's/^/sha256:/' | LC_ALL=C sort > "$RUNNER_TEMP/release.sha256"
+      - name: Upload to a draft and verify before publishing
+        working-directory: release-assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_COMMIT: ${{ needs.validate.outputs.commit }}
+          KEEP_DRAFT: ${{ github.event_name == 'workflow_dispatch' && inputs.draft }}
+          PRERELEASE: ${{ inputs.prerelease || contains(env.RELEASE_TAG, '-') }}
+          RELEASE_BODY: |
             Native L4D2 Server Hub built with Rust, GPUI and GPUI Kit.
 
             - Windows x64 includes a machine-wide MSI and a portable ZIP.
@@ -160,5 +167,39 @@ jobs:
 
             Verify your download against the matching SHA256SUMS file.
             Exit the running app, including its tray icon, before upgrading.
-          files: release-assets/*
-          fail_on_unmatched_files: true
+        run: |
+          set -euo pipefail
+          check_tag() {
+            # Resolve annotated and lightweight tags to the commit we built.
+            local sha
+            sha=$(gh api "repos/$GH_REPO/commits/refs/tags/$RELEASE_TAG" --jq .sha)
+            [[ "$sha" == "$RELEASE_COMMIT" ]] || { echo "Tag changed: $RELEASE_TAG" >&2; exit 1; }
+          }
+          releases_for_tag() {
+            gh api --paginate "repos/$GH_REPO/releases?per_page=100" |
+              jq -sc --arg tag "$RELEASE_TAG" '[.[][] | select(.tag_name == $tag)]'
+          }
+
+          check_tag
+          existing=$(releases_for_tag)
+          if [[ "$existing" != '[]' ]]; then
+            echo "A release or draft already exists for $RELEASE_TAG. Leaving it unchanged." >&2
+            exit 1
+          fi
+          url=$(gh release create "$RELEASE_TAG" --draft --verify-tag --target "$RELEASE_COMMIT" \
+            --prerelease="$PRERELEASE" --title "L4D2 Server Hub $RELEASE_TAG" --notes "$RELEASE_BODY" ./*)
+
+          # Only the draft created above may be published, with all ten files intact.
+          draft=$(releases_for_tag | jq -e --arg url "$url" --argjson pre "$PRERELEASE" '
+            select(length == 1) | .[0] |
+            select(.draft and .html_url == $url and .prerelease == $pre) |
+            select(all(.assets[]; .state == "uploaded"))') || { echo "Could not verify draft $url" >&2; exit 1; }
+          jq -er '.assets[] | "\(.digest) *\(.name)"' \
+            <<< "$draft" | LC_ALL=C sort | diff -u "$RUNNER_TEMP/release.sha256" -
+          id=$(jq -er '.id' <<< "$draft")
+          check_tag
+          if [[ "$KEEP_DRAFT" == false ]]; then
+            gh api --method PATCH "repos/$GH_REPO/releases/$id" -F draft=false -F "prerelease=$PRERELEASE" --jq .html_url
+          else
+            echo "Verified draft: $url"
+          fi
