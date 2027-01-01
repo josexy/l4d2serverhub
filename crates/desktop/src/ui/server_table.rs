@@ -24,6 +24,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants},
         checkbox::Checkbox,
         h_flex,
+        scroll::ScrollbarMode,
         table::{Column, DataTable, TableDelegate, TableEvent, TableState},
     },
     div,
@@ -172,6 +173,7 @@ impl<D: Rows> Render for TableView<D> {
         let table = DataTable::new(state)
             .bordered(false)
             .fixed_cols_border(false)
+            .scrollbar_mode(ScrollbarMode::Always)
             .with_size(rem * 3.)
             .header_row_height(rem * 2.5)
             .accessibility_label(label);

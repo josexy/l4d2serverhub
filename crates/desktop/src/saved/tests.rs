@@ -4,7 +4,11 @@ use crate::{
     sandbox,
     test_support::{click, fill, frame, until, view},
 };
-use gpui_kit::{TestAppContext, component::WindowExt, test::TestWindowExt};
+use gpui_kit::{
+    TestAppContext,
+    component::{WindowExt, scroll::Scrollbar},
+    test::TestWindowExt,
+};
 use hub_core::{favorites_store, history_store};
 
 #[test]
@@ -436,8 +440,11 @@ async fn selection_is_page_local_but_refresh_includes_the_whole_group(cx: &mut T
     click(cx, handle, "select-page");
     cx.update(|cx| assert_eq!(saved.read(cx).selected(cx).len(), 50));
     let mut button_bounds = None;
-    frame(cx, handle, |w, _| {
-        button_bounds = Some(w.find("refresh-saved").bounds())
+    frame(cx, handle, |w, cx| {
+        let delete = w.find(format!("saved-delete-{}", saved.read(cx).rows[0].id));
+        let track_left = w.find("table").bounds().right() - Scrollbar::width();
+        assert!(delete.bounds().right() <= track_left);
+        button_bounds = Some(w.find("refresh-saved").bounds());
     });
     click(cx, handle, "next");
     cx.update(|cx| {

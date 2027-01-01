@@ -3,7 +3,10 @@ use crate::{
     locale::{Locale, Msg},
     table::Field,
 };
-use gpui_kit::{Pixels, component::table::Column};
+use gpui_kit::{
+    Edges, Pixels,
+    component::{Size, scroll::Scrollbar, table::Column},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Layout {
@@ -98,7 +101,7 @@ impl Layout {
     }
 
     fn width(self, slot: Slot) -> f32 {
-        // Preferred widths are in rems. The saved table reserves room for three actions.
+        // Preferred widths are in rems.
         let (public, saved) = match slot {
             Slot::Leading => (2.75, 2.25),
             Slot::Data(Field::Name) => (16.875, if self == Self::History { 13.75 } else { 11.25 }),
@@ -109,7 +112,8 @@ impl Layout {
             Slot::Data(Field::Tags) => (7., 5.),
             Slot::Data(Field::Connected) => return 9.5,
             Slot::Data(Field::Count) => return 5.,
-            Slot::Actions => (6.25, 6.),
+            // The join button and the three saved actions both take 5 rem.
+            Slot::Actions => return 6.5,
         };
         if self == Self::Public { public } else { saved }
     }
@@ -179,7 +183,12 @@ impl Columns {
             .resizable(matches!(slot, Slot::Data(_)));
         match slot {
             Slot::Leading => column.fixed_left().text_center(),
-            Slot::Actions => column.fixed_right().text_center(),
+            // Kit overlays the scrollbar on the last column. Keep its full
+            // hit area clear of the row buttons, even in narrow windows.
+            Slot::Actions => column.fixed_right().text_center().paddings(Edges {
+                right: Scrollbar::width(),
+                ..Size::Medium.table_cell_padding()
+            }),
             _ if slot.numeric() => column.text_right(),
             _ => column,
         }

@@ -139,6 +139,43 @@ async fn recent_searches_follow_input_focus_and_accept_pointer_and_arrow_keys(
 }
 
 #[gpui_kit::test]
+async fn long_server_list_has_a_draggable_right_scrollbar_at_rest(cx: &mut TestAppContext) {
+    use gpui_kit::{
+        component::{
+            Theme,
+            scroll::{Scrollbar, ScrollbarMode},
+        },
+        point, px, size,
+    };
+
+    let (rt, w, browser, _) = view(cx, Browser::new).await;
+    cx.update(|cx| Theme::set_scrollbar_mode(ScrollbarMode::Scrolling, cx));
+    cx.simulate_window_resize(w, size(px(820.), px(540.)));
+    until(&rt, cx, |cx| browser.read(cx).request.is_none());
+    frame(cx, w, |window, cx| {
+        let (first, last) = browser.read(cx).loaded_page(124, cx).unwrap();
+        let table = window.find("table").bounds();
+        let thumb = window
+            .painted_quads()
+            .iter()
+            .find(|q| {
+                q.background == cx.theme().tokens.scrollbar_thumb.background
+                    && q.bounds.size.height > q.bounds.size.width
+            })
+            .expect("vertical thumb before hover or scrolling")
+            .bounds
+            .map(|p| px(p.as_f32() / window.scale_factor()));
+        let track_left = table.right() - Scrollbar::width();
+        assert!(thumb.left() >= track_left && thumb.right() <= table.right());
+        assert!(window.find(format!("join-{first}")).bounds().right() <= track_left);
+        assert!(window.try_find(format!("row-{last}")).is_none());
+        window.drag(thumb.center(), point(thumb.center().x, table.bottom()), cx);
+        assert!(window.find(format!("row-{last}")).visible());
+        assert!(!detail::panel_visible(window, cx));
+    });
+}
+
+#[gpui_kit::test]
 async fn enter_opens_the_focused_table_row_and_join_does_not_select_it(cx: &mut TestAppContext) {
     let (rt, w, browser, session) = view(cx, Browser::new).await;
     until(&rt, cx, |cx| browser.read(cx).request.is_none());
