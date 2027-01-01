@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Universal, ad-hoc signed candidates. No signing identities or upload credentials.
-set -euo pipefail
+set -Eeuo pipefail
+trap 'echo "macOS packaging failed at line $LINENO (status $?)" >&2' ERR
 cd "$(dirname "$0")/../.."
 [[ "$(uname -s)" == Darwin ]] || { echo 'Requires macOS and Xcode' >&2; exit 1; }
 export MACOSX_DEPLOYMENT_TARGET=12.0
@@ -17,6 +18,24 @@ output="$build/packages"
 tmp=$(mktemp -d "$build/macos.XXXXXXXX")
 mount="$tmp/volume"
 attached=0
+create_image() {
+    # Disk images can be temporarily busy on hosted macOS runners. Overwrite
+    # only the unfinished image inside this build's private staging directory.
+    local delay
+    for delay in 0 2 4 8 16; do
+        if (( delay )); then
+            echo "Retrying DMG creation in $delay seconds" >&2
+            sleep "$delay"
+        fi
+        if hdiutil create -ov -fs HFS+ -volname "$name" -srcfolder "$tmp/image" \
+            -format UDZO "$tmp/candidate.dmg"; then
+            return 0
+        fi
+    done
+    echo 'DMG creation failed after five attempts' >&2
+    return 1
+}
+
 detach_image() {
     local delay
     for delay in 0 1 2 4; do
@@ -99,13 +118,14 @@ verify_app() {
             }
             END { if (NR < 2) exit 1 }'
     done
+    echo "Verified signature, resources, architectures and libraries in $app_path"
 }
 verify_app "$app"
 ditto -c -k --sequesterRsrc --keepParent "$app" "$tmp/candidate.zip"
 ditto -x -k "$tmp/candidate.zip" "$tmp/extracted"
 verify_app "$tmp/extracted/$name.app"
 ln -s /Applications "$tmp/image/Applications"
-hdiutil create -quiet -volname "$name" -srcfolder "$tmp/image" -format UDZO "$tmp/candidate.dmg"
+create_image
 hdiutil verify "$tmp/candidate.dmg"
 hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$tmp/candidate.dmg"
 attached=1
