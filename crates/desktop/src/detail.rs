@@ -30,7 +30,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     px, rems, size,
 };
-use hub_core::errors::AppError;
+use hub_core::errors::{AppError, query_error_summary};
 use std::time::Duration;
 use tokio_util::task::AbortOnDropHandle;
 
@@ -55,6 +55,19 @@ fn detail_text(id: String, text: &str) -> impl IntoElement + use<> {
 fn panel_width(window: &Window) -> gpui_kit::Pixels {
     let rem = window.rem_size();
     (window.viewport_size().width / 3.).clamp(rem * 24., rem * 32.)
+}
+
+fn window_options(display_id: Option<gpui_kit::DisplayId>, cx: &App) -> WindowOptions {
+    let bounds = Bounds::centered(display_id, size(px(620.), px(760.)), cx);
+    WindowOptions {
+        display_id,
+        app_id: Some(APP_ID.into()),
+        #[cfg(target_os = "linux")]
+        icon: crate::window::icon(),
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(size(px(480.), px(560.)).min(&bounds.size)),
+        ..TitleBar::window_options()
+    }
 }
 
 pub(crate) fn open(
@@ -92,19 +105,7 @@ pub(crate) fn open(
     });
     let session = session.clone();
     let owner = session.downgrade();
-    let bounds = Bounds::centered(
-        window.display(cx).map(|d| d.id()),
-        size(px(620.), px(760.)),
-        cx,
-    );
-    let options = WindowOptions {
-        app_id: Some(APP_ID.into()),
-        #[cfg(target_os = "linux")]
-        icon: crate::window::icon(),
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        window_min_size: Some(size(px(480.), px(560.)).min(&bounds.size)),
-        ..TitleBar::window_options()
-    };
+    let options = window_options(window.display(cx).map(|d| d.id()), cx);
     let opening = gpui_kit::open_window(options, cx, move |window, cx| {
         cx.new(|cx| Detail::new(session, target, true, window, cx))
     });
@@ -148,6 +149,12 @@ fn available(details: &ServerDetails) -> bool {
         && row.last_query_error.is_none()
         && details.players.len() < capacity
         && (!details.players.is_empty() || row.players < row.max_players)
+}
+
+fn failed_snapshot(target: &Target, error: &AppError) -> Option<ServerSnapshot> {
+    let mut row = target.matching_snapshot()?.clone();
+    row.last_query_error = Some(query_error_summary(&error.to_string()));
+    Some(row)
 }
 
 struct Detail {
@@ -304,8 +311,7 @@ impl Detail {
                         let err = outcome.err().unwrap_or_else(|| {
                             AppError::InvalidAddress("Mismatched response".into())
                         });
-                        if let Some(mut row) = this.target.matching_snapshot().cloned() {
-                            row.last_query_error = Some(state.locale.error(&err).into());
+                        if let Some(row) = failed_snapshot(&this.target, &err) {
                             this.session
                                 .update(cx, |_, cx| cx.emit(SnapshotChanged(row, refresh)));
                         }
@@ -876,6 +882,92 @@ mod tests {
         assert!(!available(&details)); // An empty roster cannot override a full snapshot.
         details.snapshot.players = 4;
         assert!(available(&details)); // Four painted placeholders are not a real roster.
+    }
+
+    #[gpui_kit::test]
+    fn detached_options_use_the_requested_display_for_placement(cx: &mut TestAppContext) {
+        let secondary = gpui_kit::DisplayId::new(42);
+        cx.simulate_display_added(secondary, None);
+        cx.update(|cx| {
+            let options = window_options(Some(secondary), cx);
+            assert_eq!(options.display_id, Some(secondary));
+            let Some(WindowBounds::Windowed(bounds)) = options.window_bounds else {
+                panic!("missing detail window bounds");
+            };
+            assert_eq!(
+                bounds.center(),
+                cx.find_display(secondary)
+                    .unwrap()
+                    .visible_bounds()
+                    .center()
+            );
+        });
+    }
+
+    #[test]
+    fn detail_snapshot_redacts_sensitive_upstream_errors_before_serialization() {
+        let error = AppError::UpstreamUnavailable(
+            "HTTP 403 https://private-user:private-pass@proxy.invalid/path\ntoken=private-key"
+                .into(),
+        );
+        let row = failed_snapshot(&target(sandbox::sample(1)), &error).unwrap();
+        let reason = row.last_query_error.as_deref().unwrap();
+        assert!(reason.contains("HTTP 403"));
+        for locale in [Locale::Zh, Locale::En] {
+            assert!(!reason.contains(locale.error(&error)));
+        }
+        let json = serde_json::to_string(&row).unwrap();
+        assert!(!json.contains("private-") && !json.contains("proxy.invalid"));
+    }
+
+    #[gpui_kit::test]
+    async fn detail_failure_persists_the_same_domain_reason_in_both_languages(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::{saved::Saved, test_support::frame};
+        let (rt, w, _saved, session) = view(cx, |s, w, cx| {
+            Saved::new(hub_core::SavedList::History, s, w, cx)
+        })
+        .await;
+        let hub = cx.update(|cx| session.read(cx).hub.clone());
+        for (index, locale) in [(200, Locale::Zh), (201, Locale::En)] {
+            // These addresses are outside the sandbox's server list.
+            let row = sandbox::sample(index);
+            rt.block_on(hub_core::history_store::add_history(hub.pool(), &row))
+                .unwrap();
+            cx.update(|cx| {
+                session.update(cx, |s, cx| {
+                    s.locale = locale;
+                    s.reload(w, cx);
+                })
+            });
+            until(&rt, cx, |cx| session.read(cx).reload.is_none());
+            frame(cx, w, |window, cx| {
+                open(&session, target(row.clone()), true, window, cx)
+            });
+            until(&rt, cx, |cx| {
+                let counts = session.read(cx).library.history_counts;
+                counts.errors == counts.total && counts.total > 0
+            });
+            let inspector = cx.update(|cx| session.read(cx).details[&row.address].unwrap());
+            frame(cx, inspector, |window, _| {
+                assert_eq!(
+                    window.find("detail-error").label(),
+                    Some(locale.error(&AppError::NetworkTimeout))
+                );
+            });
+            let backup = rt
+                .block_on(hub_core::import_export::export_data(hub.pool()))
+                .unwrap();
+            for record in backup.history {
+                let saved = record.last_snapshot.unwrap();
+                assert_eq!(saved.last_query_error.as_deref(), Some("Network timeout"));
+                assert_eq!(
+                    table::snapshot_error(&saved, locale).unwrap(),
+                    format!("{} · Network timeout", locale.tr(Msg::QueryFailed))
+                );
+            }
+        }
     }
 
     #[gpui_kit::test]
