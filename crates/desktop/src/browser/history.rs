@@ -124,16 +124,7 @@ impl Browser {
                     w.request_animation_frame();
                 }
             })
-            .child(
-                Input::new(&self.search)
-                    .id("search")
-                    .h_9()
-                    .aria_label(label)
-                    .bg(cx.theme().muted.opacity(0.7))
-                    .border_color(cx.theme().transparent)
-                    .prefix(Icon::new(IconName::Search).text_color(cx.theme().muted_foreground))
-                    .cleanable(true),
-            );
+            .child(ui::SearchInput::new("search", &self.search, label));
         Popup::new("history-menu", input)
             .flex_1()
             .min_w_0()
@@ -199,12 +190,9 @@ impl Browser {
                             })),
                     )
                     .child(
-                        Button::new(format!("forget-{id}"))
+                        ui::icon_button(format!("forget-{id}"), IconName::Trash, delete_label)
                             .ghost()
                             .small()
-                            .icon(IconName::Trash)
-                            .accessibility_label(delete_label.clone())
-                            .tooltip(delete_label)
                             .disabled(self.history_job.is_some())
                             .on_click(cx.listener(move |this, _, w, cx| {
                                 cx.focus_view(&this.search, w);

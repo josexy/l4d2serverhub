@@ -4,7 +4,6 @@ mod assets;
 mod browser;
 mod detail;
 mod locale;
-mod picker;
 mod platform;
 mod sandbox;
 mod saved;
@@ -15,6 +14,7 @@ mod table;
 #[cfg(test)]
 mod test_support;
 mod theme;
+mod ui;
 mod window;
 
 use hub_core::models;
@@ -66,7 +66,7 @@ fn init(cx: &mut gpui_kit::App) {
         None,
     )]);
     cx.bind_keys([
-        KeyBinding::new("enter", table::Inspect, Some("DataTable")),
+        KeyBinding::new("enter", ui::server_table::Inspect, Some("DataTable")),
         KeyBinding::new(
             if cfg!(target_os = "macos") {
                 "cmd-f"

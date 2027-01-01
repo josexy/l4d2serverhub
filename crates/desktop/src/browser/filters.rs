@@ -1,5 +1,8 @@
 use super::*;
-use crate::models::{CustomRuleBlock, CustomRulePriority, ServerCustomRules, ServerSort};
+use crate::{
+    models::{CustomRuleBlock, CustomRulePriority, ServerCustomRules, ServerSort},
+    ui::{dialog, form},
+};
 use gpui_kit::{
     App, SharedString,
     component::{
@@ -7,7 +10,7 @@ use gpui_kit::{
         badge::Badge,
         button::ButtonVariants,
         checkbox::Checkbox,
-        input::{Textarea, TextareaState},
+        input::TextareaState,
         menu::{DropdownMenu, PopupMenuItem},
         popover::Popover,
         radio::RadioGroup,
@@ -68,7 +71,15 @@ impl Browser {
                     ),
             )
             .child(self.sort_menu(cx))
-            .child(self.size_menu(cx))
+            .child(ui::page_size_menu(
+                "page-size",
+                self.params.page_size,
+                l,
+                cx.listener(|this, size: &usize, _, cx| {
+                    this.params.page_size = *size;
+                    this.changed(false, cx);
+                }),
+            ))
             .map(|bar| {
                 if compact {
                     bar.child(self.filter_popover(Category::All, cx))
@@ -127,32 +138,6 @@ impl Browser {
                             });
                         },
                     ));
-                }
-                menu
-            })
-    }
-
-    fn size_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let current = self.params.page_size;
-        let weak = cx.weak_entity();
-        let l = self.locale;
-        Button::new("page-size")
-            .label(l.page_size(current))
-            .min_w_20()
-            .dropdown_caret(true)
-            .dropdown_menu(move |mut menu, _, _| {
-                for size in ServerBrowserSettings::PAGE_SIZES {
-                    let owner = weak.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(l.page_size(size))
-                            .checked(size == current)
-                            .on_click(move |_, _, cx| {
-                                let _ = owner.update(cx, |this, cx| {
-                                    this.params.page_size = size;
-                                    this.changed(false, cx);
-                                });
-                            }),
-                    );
                 }
                 menu
             })
@@ -301,28 +286,31 @@ impl Browser {
         let l = self.locale;
         let editor = cx.new(|cx| Rules::new(&self.params.filters.custom_rules, l, window, cx));
         let owner = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, window, _| {
-            let apply = editor.clone();
-            let owner = owner.clone();
-            let commit = move |cx: &mut App| {
-                let data = apply.read(cx).value(cx);
-                let _ = owner.update(cx, |this, cx| {
-                    this.params.filters.custom_rules = data;
-                    this.changed(false, cx);
-                });
-            };
-            let submit = commit.clone();
-            dialog
-                .title(l.tr(Msg::CustomRules))
-                .centered()
-                .width(window.rem_size() * 33.)
-                .child(editor.clone())
-                .on_ok(move |_, _, cx| {
-                    submit(cx);
-                    true
-                })
-                .footer(
-                    crate::theme::dialog_footer(l, false).child(
+        dialog::open(
+            window,
+            cx,
+            l.tr(Msg::CustomRules),
+            Some(rems(33.)),
+            move |dialog, _, _| {
+                let apply = editor.clone();
+                let owner = owner.clone();
+                let commit = move |cx: &mut App| {
+                    let data = apply.read(cx).value(cx);
+                    let _ = owner.update(cx, |this, cx| {
+                        this.params.filters.custom_rules = data;
+                        this.changed(false, cx);
+                    });
+                };
+                let submit = commit.clone();
+                dialog
+                    .child(editor.clone())
+                    .on_ok(move |_, _, cx| {
+                        submit(cx);
+                        true
+                    })
+                    .footer(dialog::footer(
+                        l,
+                        false,
                         Button::new("apply-rules")
                             .primary()
                             .label(l.tr(Msg::ApplyRules))
@@ -330,9 +318,9 @@ impl Browser {
                                 commit(cx);
                                 w.close_dialog(cx);
                             }),
-                    ),
-                )
-        });
+                    ))
+            },
+        );
     }
 }
 
@@ -388,11 +376,18 @@ impl Render for Rules {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let l = self.locale;
         let i = self.tab * 2;
-        let ip = l.tr(Msg::AddressRulesHelp);
-        let text = l.tr(Msg::NameRulesHelp);
-        v_flex()
-            .gap_3()
-            .text_sm()
+        let rule_field = |index: usize, label: &'static str, example: &'static str| {
+            form::field(label)
+                .gap_1()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(example),
+                )
+                .child(form::textarea(label, &self.fields[index], cx).h(rems(5.5)))
+        };
+        form::stack()
             .child(
                 RadioGroup::horizontal("priority")
                     .children([l.tr(Msg::AllowlistFirst), l.tr(Msg::BlocklistFirst)])
@@ -418,40 +413,16 @@ impl Render for Rules {
                         cx.notify();
                     })),
             )
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(ip)
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("192.0.2.1:27015,27020-27030"),
-                    )
-                    .child(
-                        Textarea::new(&self.fields[i])
-                            .bg(cx.theme().group_box)
-                            .aria_label(ip)
-                            .h(rems(5.5)),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(text)
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("/coop|versus/i"),
-                    )
-                    .child(
-                        Textarea::new(&self.fields[i + 1])
-                            .bg(cx.theme().group_box)
-                            .aria_label(text)
-                            .h(rems(5.5)),
-                    ),
-            )
+            .child(rule_field(
+                i,
+                l.tr(Msg::AddressRulesHelp),
+                "192.0.2.1:27015,27020-27030",
+            ))
+            .child(rule_field(
+                i + 1,
+                l.tr(Msg::NameRulesHelp),
+                "/coop|versus/i",
+            ))
             .child(
                 h_flex().child(
                     Button::new("clear-rules")

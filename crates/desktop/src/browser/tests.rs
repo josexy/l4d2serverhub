@@ -31,6 +31,16 @@ async fn rule_badge_counts_nonblank_lines_and_clear_resets_priority(cx: &mut Tes
     });
     click(cx, w, "rules");
     click(cx, w, "clear-rules");
+    frame(cx, w, |window, cx| window.press("escape", cx));
+    frame(cx, w, |window, cx| {
+        assert!(!window.has_active_dialog(cx));
+        let rules = &browser.read(cx).params.filters.custom_rules;
+        assert_eq!(rules.priority, CustomRulePriority::Whitelist);
+        assert_eq!(rules.whitelist.text, "A\n\nB");
+        assert!(window.find("rules").label().unwrap().contains("(5)"));
+    });
+    click(cx, w, "rules");
+    click(cx, w, "clear-rules");
     click(cx, w, "apply-rules");
     frame(cx, w, |window, cx| {
         let rules = &browser.read(cx).params.filters.custom_rules;
@@ -129,28 +139,57 @@ async fn recent_searches_follow_input_focus_and_accept_pointer_and_arrow_keys(
 }
 
 #[gpui_kit::test]
+async fn enter_opens_the_focused_table_row_and_join_does_not_select_it(cx: &mut TestAppContext) {
+    let (rt, w, browser, session) = view(cx, Browser::new).await;
+    until(&rt, cx, |cx| browser.read(cx).request.is_none());
+    let first = crate::sandbox::sample(0).address;
+    click(cx, w, format!("join-{first}"));
+    until(&rt, cx, |cx| session.read(cx).dispatches == 1);
+    frame(cx, w, |window, cx| {
+        assert!(!detail::panel_visible(window, cx));
+        assert_eq!(window.find(format!("row-{first}")).selected(), Some(false));
+        window.click("search", cx);
+        window.press("enter", cx);
+    });
+    until(&rt, cx, |cx| browser.read(cx).request.is_none());
+    frame(cx, w, |window, cx| {
+        window.press("down", cx);
+        assert_eq!(window.find(format!("row-{first}")).selected(), Some(true));
+        window.press("enter", cx);
+    });
+    frame(cx, w, |window, cx| {
+        assert!(detail::panel_visible(window, cx));
+        assert!(window.find("detail-join").visible());
+    });
+}
+
+#[gpui_kit::test]
 async fn detail_updates_only_reorder_rows_if_the_sort_order_changes(cx: &mut TestAppContext) {
-    use table::SnapshotUpdate;
     let (rt, w, browser, _) = view(cx, Browser::new).await;
     until(&rt, cx, |cx| browser.read(cx).total == 124);
     click(cx, w, "sort-Players");
     cx.update(|cx| {
-        browser.read(cx).table.clone().update(cx, |table, cx| {
-            table.set_selected_row(0, cx);
-            let servers = table.delegate_mut();
-            let mut row = servers.row(0).clone();
-            row.version = Some("new metadata".into());
-            assert_eq!(servers.replace(&row), SnapshotUpdate::Unchanged);
-            assert_eq!(servers.row(0).version, row.version);
-            row.ping_ms = Some(750);
-            assert_eq!(servers.replace(&row), SnapshotUpdate::Repaint);
-            row.players = 16;
-            row.max_players = 20;
-            assert_eq!(servers.replace(&row), SnapshotUpdate::Reorder);
-            table.refresh(cx);
-            assert_eq!(table.selected_row(), Some(49));
-            assert_eq!(table.delegate().row(49).address, row.address);
-        });
+        browser
+            .read(cx)
+            .table
+            .state()
+            .clone()
+            .update(cx, |table, cx| {
+                table.set_selected_row(0, cx);
+                let servers = table.delegate_mut().source_mut();
+                let mut row = servers.row(0).clone();
+                row.version = Some("new metadata".into());
+                assert_eq!(servers.replace(&row), Update::Unchanged);
+                assert_eq!(servers.row(0).version, row.version);
+                row.ping_ms = Some(750);
+                assert_eq!(servers.replace(&row), Update::Repaint);
+                row.players = 16;
+                row.max_players = 20;
+                assert_eq!(servers.replace(&row), Update::Reorder);
+                table.refresh(cx);
+                assert_eq!(table.selected_row(), Some(49));
+                assert_eq!(table.delegate().source().row(49).address, row.address);
+            });
     });
 }
 
@@ -159,18 +198,17 @@ async fn a_player_count_change_does_not_animate_the_entire_table(cx: &mut TestAp
     let (rt, w, browser, session) = view(cx, Browser::new).await;
     until(&rt, cx, |cx| browser.read(cx).total == 124);
     cx.update(|cx| cx.set_reduce_motion(false));
-    let grid = cx.update(|cx| browser.read(cx).grid.clone());
     // Settle the column widths measured during the first table prepaint.
     frame(cx, w, |_, _| {});
     let before = cx
         .update_window(w, |_, w, cx| {
             w.simulate_next_frame(cx);
             w.draw(cx).clear(cx);
-            grid.read(cx).renders
+            browser.read(cx).table.renders(cx)
         })
         .unwrap();
     cx.update(|cx| {
-        let mut row = browser.read(cx).table.read(cx).delegate().row(0).clone();
+        let mut row = browser.read(cx).table.source(cx).row(0).clone();
         row.players = if row.players == 0 { 1 } else { 0 };
         session.update(cx, |s, cx| {
             let refresh = s.begin_detail(&row.address);
@@ -184,7 +222,7 @@ async fn a_player_count_change_does_not_animate_the_entire_table(cx: &mut TestAp
         cx.update_window(w, |_, w, cx| {
             w.simulate_next_frame(cx);
             w.draw(cx).clear(cx);
-            counts.push(grid.read(cx).renders);
+            counts.push(browser.read(cx).table.renders(cx));
         })
         .unwrap();
     }
@@ -198,10 +236,15 @@ async fn status_icon_reports_the_redacted_snapshot_reason(cx: &mut TestAppContex
     let mut row = crate::sandbox::sample(0);
     row.last_query_error = Some("A2S timeout https://user:pass@localhost/".into());
     cx.update(|cx| {
-        browser.read(cx).table.clone().update(cx, |table, cx| {
-            table.delegate_mut().replace(&row);
-            table.refresh(cx);
-        });
+        browser
+            .read(cx)
+            .table
+            .state()
+            .clone()
+            .update(cx, |table, cx| {
+                table.delegate_mut().source_mut().replace(&row);
+                table.refresh(cx);
+            });
     });
     frame(cx, w, |window, cx| {
         let status = window.within(format!("row-{}", row.address)).find("status");

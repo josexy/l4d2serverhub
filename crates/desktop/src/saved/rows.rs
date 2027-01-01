@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     models::{Favorite, HistoryRecord},
-    table::{COLLATOR, compare},
+    table::ServerRow,
 };
 use chrono::{DateTime, Utc};
 use std::collections::HashMap;
@@ -33,6 +33,23 @@ impl From<&Favorite> for Row {
             count: 0,
             map: String::new(),
             population: None,
+        }
+    }
+}
+
+impl<'a> From<&'a Row> for ServerRow<'a> {
+    fn from(row: &'a Row) -> Self {
+        Self {
+            id: &row.id,
+            name: row.name(),
+            address: &row.target.address,
+            snapshot: row.snapshot(),
+            map: row.map(),
+            players: row.players(),
+            tags: &row.tags,
+            notes: &row.notes,
+            connected: row.connected,
+            count: row.count,
         }
     }
 }
@@ -135,66 +152,4 @@ pub(super) fn history(records: &[HistoryRecord]) -> Vec<Row> {
         }
     }
     result
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ColumnId {
-    Select,
-    Name,
-    Address,
-    Map,
-    Players,
-    Ping,
-    Tags,
-    Connected,
-    Count,
-    Actions,
-}
-
-impl ColumnId {
-    pub(super) fn order(self, rows: &mut [Row], asc: bool, l: Locale) {
-        match self {
-            Self::Players => rows.sort_by(|a, b| {
-                compare(
-                    a.players().map(|p| p.0),
-                    b.players().map(|p| p.0),
-                    asc,
-                    Ord::cmp,
-                )
-            }),
-            Self::Ping => rows.sort_by(|a, b| {
-                compare(
-                    a.snapshot().and_then(|v| v.ping_ms),
-                    b.snapshot().and_then(|v| v.ping_ms),
-                    asc,
-                    Ord::cmp,
-                )
-            }),
-            Self::Connected => {
-                rows.sort_by(|a, b| compare(a.connected, b.connected, asc, Ord::cmp))
-            }
-            Self::Count => {
-                rows.sort_by(|a, b| compare(Some(a.count), Some(b.count), asc, Ord::cmp))
-            }
-            _ => {
-                let value = |r: &Row| match self {
-                    Self::Name => r.name().to_owned(),
-                    Self::Address => r.target.address.clone(),
-                    Self::Map => r.map().to_owned(),
-                    Self::Tags => table::mode_label(r.mode(), l).to_owned(),
-                    _ => String::new(),
-                };
-                rows.sort_by(|a, b| {
-                    let a = value(a);
-                    let b = value(b);
-                    compare(
-                        (!a.trim().is_empty()).then_some(a.as_str()),
-                        (!b.trim().is_empty()).then_some(b.as_str()),
-                        asc,
-                        |a, b| COLLATOR.compare(a, b),
-                    )
-                });
-            }
-        }
-    }
 }

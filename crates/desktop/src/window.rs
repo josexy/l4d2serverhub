@@ -8,6 +8,12 @@ pub(crate) mod placement;
 pub(crate) const NAME: &str = "L4D2 Server Hub";
 pub(crate) const APP_ID: &str = "com.l4d2serverhub.desktop";
 
+/// Recheck before showing a delayed tooltip or restoring focus to the page.
+pub(crate) fn has_modal_overlay(window: &mut gpui_kit::Window, cx: &mut App) -> bool {
+    use gpui_kit::component::WindowExt as _;
+    crate::detail::panel_visible(window, cx) || window.has_active_dialog(cx)
+}
+
 // GPUI's Windows App::hide is a no-op. Only the main window belongs to the tray.
 #[cfg(windows)]
 pub(crate) fn set_visible(window: &gpui_kit::Window, visible: bool) -> bool {

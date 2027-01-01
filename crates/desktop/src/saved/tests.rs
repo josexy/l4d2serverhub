@@ -34,6 +34,80 @@ fn history_groups_by_server_and_keeps_recent_endpoint_when_its_snapshot_is_missi
 }
 
 #[gpui_kit::test]
+async fn saved_sort_and_row_actions_use_the_record_id_without_opening_details(
+    cx: &mut TestAppContext,
+) {
+    let (rt, w, saved, session) =
+        view(cx, |s, w, cx| Saved::new(SavedList::Favorites, s, w, cx)).await;
+    let hub = cx.update(|cx| session.read(cx).hub.clone());
+    let (first, second) = rt.block_on(async {
+        let add = |ix, name: &str| {
+            favorites_store::add_favorite(
+                hub.pool(),
+                FavoriteInput {
+                    custom_name: Some(name.to_owned()),
+                    notes: format!("Notes {ix}"),
+                    ..favorite_input(ix)
+                },
+            )
+        };
+        (
+            add(1, "Map 2").await.unwrap(),
+            add(2, "Map 10").await.unwrap(),
+        )
+    });
+    cx.update(|cx| session.update(cx, |s, cx| s.reload(w, cx)));
+    until(&rt, cx, |cx| saved.read(cx).rows.len() == 2);
+    click(cx, w, "saved-sort-Name");
+    frame(cx, w, |window, cx| {
+        let row = window.find(format!("saved-{}", first.id));
+        assert_eq!(
+            row.label(),
+            Some(format!("Map 2 · {}", first.address).as_str())
+        );
+        assert!(window.find(format!("notes-{}", first.id)).visible());
+        assert!(row.bounds().top() < window.find(format!("saved-{}", second.id)).bounds().top());
+        assert!(saved.read(cx).selected(cx).is_empty());
+    });
+    click(cx, w, format!("check-{}", first.id));
+    click(cx, w, format!("saved-edit-{}", second.id));
+    frame(cx, w, |window, cx| {
+        assert!(window.has_active_dialog(cx));
+        assert_eq!(
+            window.find("entry-address").value(),
+            Some(second.address.as_str())
+        );
+        assert!(!detail::panel_visible(window, cx));
+        assert!(
+            saved
+                .read(cx)
+                .table
+                .state()
+                .read(cx)
+                .selected_row()
+                .is_none()
+        );
+        let selected = saved.read(cx).selected(cx);
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].id, first.id);
+        window.press("escape", cx);
+    });
+    click(cx, w, "saved-sort-Name");
+    frame(cx, w, |window, cx| {
+        assert_eq!(saved.read(cx).rows[0].id, second.id);
+        assert!(saved.read(cx).selected(cx).is_empty());
+        window.click(format!("name-{}", first.id), cx);
+    });
+    frame(cx, w, |window, cx| {
+        assert!(detail::panel_visible(window, cx));
+        assert_eq!(
+            saved.read(cx).table.state().read(cx).selected_row(),
+            Some(1)
+        );
+    });
+}
+
+#[gpui_kit::test]
 async fn star_picker_can_create_and_select_a_group_before_saving(cx: &mut TestAppContext) {
     let (rt, handle, _, session) =
         view(cx, |s, w, cx| Saved::new(SavedList::Favorites, s, w, cx)).await;
@@ -66,6 +140,78 @@ async fn star_picker_can_create_and_select_a_group_before_saving(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
+async fn enter_creates_the_inline_group_without_also_saving_the_favorite(cx: &mut TestAppContext) {
+    let (rt, handle, _, session) =
+        view(cx, |s, w, cx| Saved::new(SavedList::Favorites, s, w, cx)).await;
+    frame(cx, handle, |w, cx| {
+        pick_group(&session, detail::target(sandbox::sample(1)), w, cx);
+    });
+    click(cx, handle, "new-group");
+    fill(cx, handle, "entry-name", "Weekend");
+    frame(cx, handle, |w, cx| w.press("enter", cx));
+    until(&rt, cx, |cx| session.read(cx).library.groups.len() == 2);
+    frame(cx, handle, |w, cx| {
+        assert_eq!(w.find("entry-group").value(), Some("Weekend"));
+        assert!(w.try_find("entry-name").is_none());
+        assert!(session.read(cx).library.favorites.is_empty());
+        w.press("escape", cx);
+    });
+    frame(cx, handle, |w, cx| {
+        assert!(!w.has_active_dialog(cx));
+        assert!(session.read(cx).library.favorites.is_empty());
+    });
+}
+
+#[gpui_kit::test]
+async fn favorite_validation_stays_visible_above_actions_in_a_short_window(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::{px, size};
+    let (_rt, handle, _, _) = view(cx, |s, w, cx| Saved::new(SavedList::Favorites, s, w, cx)).await;
+    cx.simulate_window_resize(handle, size(px(760.), px(520.)));
+    click(cx, handle, "add-entry");
+    fill(cx, handle, "entry-address", "127.0.0.1:0");
+    frame(cx, handle, |w, cx| w.press("enter", cx));
+    frame(cx, handle, |w, cx| {
+        assert!(w.has_active_dialog(cx));
+        let error = w.find("entry-error");
+        let save = w.find("save-entry");
+        assert!(error.visible() && save.visible());
+        assert!(error.bounds().bottom() <= save.bounds().top());
+        assert!(save.bounds().bottom() <= w.viewport_size().height);
+        assert_eq!(w.find("entry-address").value(), Some("127.0.0.1:0"));
+    });
+}
+
+#[gpui_kit::test]
+async fn group_dialog_ignores_repeat_submit_and_escape_during_save(cx: &mut TestAppContext) {
+    let (rt, handle, _, session) =
+        view(cx, |s, w, cx| Saved::new(SavedList::Favorites, s, w, cx)).await;
+    click(cx, handle, "create-group");
+    fill(cx, handle, "entry-name", "Quick join");
+    frame(cx, handle, |w, cx| w.press("enter", cx));
+    // The test's current-thread runtime only advances when we drive it below.
+    frame(cx, handle, |w, cx| {
+        assert!(session.read(cx).editing);
+        assert_eq!(w.find("save-entry").disabled(), Some(true));
+        w.input(" unexpected edit", cx);
+        w.press("enter", cx);
+        w.press("escape", cx);
+    });
+    frame(cx, handle, |w, cx| {
+        assert!(w.has_active_dialog(cx));
+        assert_eq!(w.find("entry-name").value(), Some("Quick join"));
+    });
+    until(&rt, cx, |cx| !session.read(cx).editing);
+    frame(cx, handle, |w, cx| {
+        assert!(!w.has_active_dialog(cx));
+        let groups = &session.read(cx).library.groups;
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[1].name, "Quick join");
+    });
+}
+
+#[gpui_kit::test]
 async fn group_edit_duplicate_and_confirmed_removal_use_real_dialogs(cx: &mut TestAppContext) {
     let (rt, handle, saved, session) =
         view(cx, |s, w, cx| Saved::new(SavedList::Favorites, s, w, cx)).await;
@@ -84,7 +230,14 @@ async fn group_edit_duplicate_and_confirmed_removal_use_real_dialogs(cx: &mut Te
     click(cx, handle, "add-entry");
     fill(cx, handle, "entry-address", "127.0.0.1:0");
     click(cx, handle, "save-entry");
-    frame(cx, handle, |w, cx| assert!(w.has_active_dialog(cx)));
+    frame(cx, handle, |w, cx| {
+        assert!(w.has_active_dialog(cx));
+        assert_eq!(w.find("entry-address").value(), Some("127.0.0.1:0"));
+        assert_eq!(
+            w.find("entry-error").label(),
+            Some(session.read(cx).locale.tr(Msg::InvalidGameAddress))
+        );
+    });
     fill(cx, handle, "entry-address", "127.0.0.1:27015");
     crate::test_support::choose(cx, handle, "entry-mode", "down");
     fill(cx, handle, "entry-tags", "测试, 常用");
@@ -198,7 +351,13 @@ async fn history_reconnect_refresh_cancel_and_clear_preserve_counts(cx: &mut Tes
     until(&rt, cx, |cx| saved.read(cx).rows.len() == 1);
     click(cx, handle, format!("saved-join-{}", record.id));
     until(&rt, cx, |cx| saved.read(cx).rows[0].count == 2);
-    frame(cx, handle, |w, cx| w.clear_notifications(cx));
+    frame(cx, handle, |w, cx| {
+        assert!(w.find(format!("notes-{}", record.id)).visible());
+        assert!(w.find(format!("saved-star-{}", record.id)).visible());
+        assert!(w.find("saved-sort-Connected").visible());
+        assert!(!detail::panel_visible(w, cx));
+        w.clear_notifications(cx);
+    });
     click(cx, handle, "refresh-saved");
     until(&rt, cx, |cx| {
         saved.read(cx).batch.is_none() && session.read(cx).reload.is_none()

@@ -67,7 +67,7 @@ impl Panel {
         let previous = self.previous.take();
         let focus = self.focus.clone();
         w.defer(cx, move |w, cx| {
-            if panel_visible(w, cx) || w.has_active_dialog(cx) {
+            if crate::window::has_modal_overlay(w, cx) {
                 return;
             }
             if w.focused(cx).is_some() && !focus.contains_focused(w, cx) {

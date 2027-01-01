@@ -9,7 +9,7 @@ use crate::{
     saved::Saved,
     session::{PreferencesChanged, Session, failed_task},
     settings::Settings,
-    theme,
+    ui,
     window::NAME,
 };
 use gpui_kit::component::{Disableable, notification::Notification};
@@ -18,7 +18,6 @@ use gpui_kit::{
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription,
     TestSupportExt as _, Window,
     assets::IconName,
-    base::Link,
     component::{
         ActiveTheme as _, Icon, Selectable, Theme, ThemeMode, TitleBar,
         button::{Button, ButtonVariants as _},
@@ -284,13 +283,10 @@ impl Shell {
                 [Page::Settings, Page::About].map(|page| self.navigation_item(page, short, cx)),
             )
             .child(
-                Button::new("theme")
+                ui::icon_button("theme", icon, label)
                     .ghost()
                     .disabled(self.session.read(cx).saving || self.session.read(cx).importing)
-                    .icon(icon)
                     .text_color(cx.theme().sidebar_foreground)
-                    .accessibility_label(label)
-                    .tooltip(label)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.save_theme(next.clone(), window, cx);
                     })),
@@ -302,58 +298,32 @@ impl Shell {
         let repo = env!("CARGO_PKG_REPOSITORY");
         let t = cx.theme();
         let version = env!("CARGO_PKG_VERSION");
-        theme::page()
-            .child(theme::heading(NAME).child(theme::meta(format!("v{version}"), cx)))
+        ui::page()
+            .child(ui::page_header(NAME, Some(format!("v{version}")), cx))
             .child(
-                theme::panel(cx)
+                ui::panel(cx)
                     .items_center()
                     .p_4()
                     .child(
-                        v_flex()
+                        ui::inset(cx)
                             .w_full()
                             .flex_shrink_0()
                             .max_w(rems(42.))
                             .gap_4()
                             .p_4()
-                            .rounded(t.radius * 1.25)
-                            .border_1()
-                            .border_color(t.border)
                             .bg(t.background.opacity(0.3))
+                            .child(ui::section_header(
+                                NAME,
+                                l.tr(Msg::AboutDescription),
+                                Some(IconName::Info),
+                                cx,
+                            ))
                             .child(
-                                h_flex()
-                                    .gap_3()
-                                    .child(theme::section_icon(IconName::Info, cx))
-                                    .child(
-                                        v_flex()
-                                            .min_w_0()
-                                            .child(
-                                                div()
-                                                    .text_base()
-                                                    .line_height(rems(1.5))
-                                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                                    .child(NAME),
-                                            )
-                                            .child(
-                                                div()
-                                                    .line_height(rems(1.25))
-                                                    .text_color(t.muted_foreground)
-                                                    .child(l.tr(Msg::AboutDescription)),
-                                            ),
-                                    ),
-                            )
-                            .child(
-                                h_flex()
+                                ui::property_row(l.tr(Msg::Version), rems(9.375), cx)
                                     .pt_4()
                                     .gap_4()
                                     .border_t_1()
                                     .border_color(t.border)
-                                    .child(
-                                        div()
-                                            .w(rems(9.375))
-                                            .flex_shrink_0()
-                                            .text_color(t.muted_foreground)
-                                            .child(l.tr(Msg::Version)),
-                                    )
                                     .child(
                                         div()
                                             .id("about-version")
@@ -364,59 +334,21 @@ impl Shell {
                                     ),
                             )
                             .child(
-                                h_flex()
+                                ui::property_row(l.tr(Msg::Repository), rems(9.375), cx)
                                     .gap_4()
                                     .child(
-                                        div()
-                                            .w(rems(9.375))
-                                            .flex_shrink_0()
-                                            .text_color(t.muted_foreground)
-                                            .child(l.tr(Msg::Repository)),
-                                    )
-                                    .child(external_link(
-                                        "repository",
-                                        repo,
-                                        l.tr(Msg::ProjectRepository),
-                                        repo,
-                                        cx,
-                                    )),
+                                        ui::ExternalLink::new(
+                                            "repository",
+                                            repo,
+                                            l.tr(Msg::ProjectRepository),
+                                        )
+                                        .show_url(),
+                                    ),
                             ),
                     )
                     .overflow_y_scrollbar(),
             )
     }
-}
-
-pub(crate) fn external_link(
-    id: &'static str,
-    url: &'static str,
-    label: &'static str,
-    text: &'static str,
-    cx: &App,
-) -> impl IntoElement {
-    // Kit's keyboard-accessible Base link leaves URL dispatch to its caller.
-    Link::new(id)
-        .href(url)
-        .open_with(|url, _, _, cx| cx.open_url(url))
-        .accessibility_label(label)
-        .text_color(cx.theme().link)
-        .cursor_pointer()
-        .child(
-            h_flex()
-                .id(id)
-                .test_support()
-                .min_w_0()
-                .gap_1p5()
-                .when(id == "repository", |v| {
-                    v.text_sm()
-                        .child(Icon::new(IconName::ExternalLink).size_3p5())
-                })
-                .hover(|v| v.underline())
-                .child(div().min_w_0().truncate().child(text))
-                .when(id == "register-key", |v| {
-                    v.child(Icon::new(IconName::ExternalLink).size_3p5())
-                }),
-        )
 }
 
 impl Render for Shell {
@@ -445,7 +377,7 @@ impl Render for Shell {
             .text_sm()
             .child(bar);
         #[cfg(windows)]
-        let view = view.font(theme::ui_font(cx));
+        let view = view.font(crate::theme::ui_font(cx));
         #[cfg(all(windows, feature = "driver"))]
         let view = {
             view.on_action(|_: &crate::window::CheckVisibility, window, cx| {

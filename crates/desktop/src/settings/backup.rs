@@ -1,5 +1,8 @@
 use super::*;
-use crate::session::{LibraryChanged, alert};
+use crate::{
+    session::{LibraryChanged, alert},
+    ui::{dialog, form},
+};
 use gpui_kit::{
     ClipboardItem, SharedString,
     component::{
@@ -40,6 +43,13 @@ impl Settings {
     }
 }
 
+fn json_editor(state: &Entity<TextareaState>, label: &'static str, cx: &App) -> Textarea {
+    Textarea::new(state)
+        .aria_label(label)
+        .font_family(cx.theme().mono_font_family.clone())
+        .text_xs()
+}
+
 fn preview(session: &Entity<Session>, text: String, w: &mut Window, cx: &mut App) {
     let l = session.read(cx).locale;
     let content = SharedString::from(text);
@@ -51,26 +61,25 @@ fn preview(session: &Entity<Session>, text: String, w: &mut Window, cx: &mut App
             .default_value(content[..cutoff].to_owned())
     });
     let session = session.clone();
-    w.open_dialog(cx, move |d, w, cx| {
-        let copy = content.clone();
-        let save = content.clone();
-        let session = session.clone();
-        d.title(l.tr(Msg::ExportData))
-            .centered()
-            .width(w.rem_size() * 48.)
-            .child(
+    dialog::open(
+        w,
+        cx,
+        l.tr(Msg::ExportData),
+        Some(rems(48.)),
+        move |d, w, cx| {
+            let copy = content.clone();
+            let save = content.clone();
+            let session = session.clone();
+            d.child(
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
                     .child(l.tr(Msg::BackupHelp)),
             )
             .child(
-                Textarea::new(&preview)
+                json_editor(&preview, l.tr(Msg::BackupPreview), cx)
                     .readonly(true)
-                    .font_family(cx.theme().mono_font_family.clone())
-                    .text_xs()
-                    .h((w.viewport_size().height * 0.6).min(w.rem_size() * 32.))
-                    .aria_label(l.tr(Msg::BackupPreview)),
+                    .h((w.viewport_size().height * 0.6).min(w.rem_size() * 32.)),
             )
             .when(short, |d| d.child(l.tr(Msg::PreviewLimit)))
             .footer(
@@ -94,7 +103,8 @@ fn preview(session: &Entity<Session>, text: String, w: &mut Window, cx: &mut App
                             }),
                     ),
             )
-    });
+        },
+    );
 }
 
 fn save_as(session: &Entity<Session>, text: SharedString, w: &mut Window, cx: &mut App) {
@@ -180,17 +190,44 @@ pub(super) fn import(session: &Entity<Session>, w: &mut Window, cx: &mut App) {
             busy: false,
         }
     });
-    w.open_dialog(cx, move |dialog, w, cx| {
-        let busy = editor.read(cx).busy;
-        dialog
-            .title(l.tr(Msg::ImportData))
-            .centered()
-            .width(w.rem_size() * 48.)
-            .overlay_closable(false)
-            .keyboard(!busy)
-            .close_button(!busy)
-            .child(editor.clone())
-    });
+    dialog::open(
+        w,
+        cx,
+        l.tr(Msg::ImportData),
+        Some(rems(48.)),
+        move |dialog, _, cx| {
+            let state = editor.read(cx);
+            let busy = state.busy;
+            let action = editor.clone();
+            let actions = DialogFooter::new()
+                .child(
+                    Button::new("cancel-import")
+                        .label(l.tr(Msg::Cancel))
+                        .disabled(busy)
+                        .on_click(|_, w, cx| w.close_dialog(cx)),
+                )
+                .child(
+                    Button::new("replace-data")
+                        .primary()
+                        .label(l.tr(Msg::ImportJson))
+                        .disabled(busy || state.validated.is_none())
+                        .loading(busy)
+                        .on_click(move |_, w, cx| {
+                            action.update(cx, |this, cx| this.replace(w, cx))
+                        }),
+                );
+            dialog
+                .overlay_closable(false)
+                .child(editor.clone())
+                .footer(dialog::form_footer(
+                    "import-error",
+                    state.error,
+                    actions,
+                    cx,
+                ))
+                .when(busy, dialog::lock)
+        },
+    );
 }
 
 impl Import {
@@ -342,18 +379,13 @@ impl Render for Import {
             .border_1()
             .border_color(t.danger.opacity(0.3))
             .on_change(cx.listener(|this, value, _, cx| this.confirm(*value, cx)));
-        let editor = Textarea::new(&self.input)
+        let editor = json_editor(&self.input, l.tr(Msg::PasteBackup), cx)
             .bg(t.group_box)
-            .aria_label(l.tr(Msg::PasteBackup))
-            .font_family(t.mono_font_family.clone())
-            .text_xs()
             .h((w.viewport_size().height * 0.52)
                 .min(w.rem_size() * 28.)
                 .min((w.viewport_size().height - w.rem_size() * 19.).max(w.rem_size() * 6.)))
             .disabled(self.busy);
-        v_flex()
-            .gap_3()
-            .text_sm()
+        form::stack()
             .child(
                 h_flex()
                     .justify_between()
@@ -375,50 +407,25 @@ impl Render for Import {
                 let summary = l.backup_summary(groups, favorites, history);
                 v.child(div().text_color(t.muted_foreground).child(summary))
             })
-            .when_some(self.error, |v, e| {
-                v.child(div().text_color(t.danger).child(e))
-            })
-            .child(
-                h_flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        Button::new("cancel-import")
-                            .label(l.tr(Msg::Cancel))
-                            .disabled(self.busy)
-                            .on_click(|_, w, cx| w.close_dialog(cx)),
-                    )
-                    .child(
-                        Button::new("replace-data")
-                            .primary()
-                            .label(l.tr(Msg::ImportJson))
-                            .disabled(self.busy || !confirmed)
-                            .loading(self.busy)
-                            .on_click(cx.listener(|this, _, w, cx| this.replace(w, cx))),
-                    ),
-            )
     }
 }
 
 pub(super) fn confirm_clear(session: &Entity<Session>, w: &mut Window, cx: &mut App) {
     let l = session.read(cx).locale;
     let session = session.clone();
-    w.open_dialog(cx, move |d, _, _| {
+    dialog::open(w, cx, l.tr(Msg::ClearLogs), None, move |d, _, _| {
         let session = session.clone();
-        d.centered()
-            .title(l.tr(Msg::ClearLogs))
-            .child(l.tr(Msg::ConfirmClearLogs))
-            .footer(
-                crate::theme::dialog_footer(l, false).child(
-                    Button::new("confirm-clear-logs")
-                        .danger()
-                        .label(l.tr(Msg::Clear))
-                        .on_click(move |_, w, cx| {
-                            w.close_dialog(cx);
-                            logs(&session, true, w, cx);
-                        }),
-                ),
-            )
+        d.child(l.tr(Msg::ConfirmClearLogs)).footer(dialog::footer(
+            l,
+            false,
+            Button::new("confirm-clear-logs")
+                .danger()
+                .label(l.tr(Msg::Clear))
+                .on_click(move |_, w, cx| {
+                    w.close_dialog(cx);
+                    logs(&session, true, w, cx);
+                }),
+        ))
     });
 }
 

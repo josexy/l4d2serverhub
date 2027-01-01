@@ -8,7 +8,6 @@ use gpui_kit::{
         searchable_list::SearchableListItem,
         select::{Select, SelectEvent, SelectState},
     },
-    div, rems,
 };
 
 #[derive(Clone)]
@@ -116,9 +115,7 @@ impl<T: PartialEq + Clone + 'static> Picker<T> {
         disabled: bool,
         cx: &App,
     ) -> Div {
-        div()
-            .w(rems(14.))
-            .max_w_full()
+        super::form::control()
             .h_8()
             .flex_shrink_0()
             .child(self.select(id, label, disabled, cx))

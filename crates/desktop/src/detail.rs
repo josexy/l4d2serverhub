@@ -8,9 +8,9 @@ use crate::{
         SavedServerSnapshotQueryTarget as Target, ServerDetails, ServerDetailsDisplayMode,
         ServerSnapshot,
     },
-    picker::Picker,
     session::{JoinStarted, PreferencesChanged, Session, SnapshotChanged, alert, failed_task},
     table,
+    ui::{self, Picker, server_table},
     window::APP_ID,
 };
 use gpui_kit::{
@@ -45,7 +45,7 @@ pub(crate) fn target(row: ServerSnapshot) -> Target {
 
 fn detail_text(id: String, text: &str) -> impl IntoElement + use<> {
     let full = gpui_kit::SharedString::from(text.to_owned());
-    table::text_cell(id, full.clone()).tooltip(move |w, cx| {
+    server_table::text_cell(id, full.clone()).tooltip(move |w, cx| {
         gpui_kit::component::tooltip::Tooltip::new(full.clone())
             .max_w_96()
             .build(w, cx)
@@ -424,12 +424,9 @@ impl Detail {
             )
             .when(!self.windowed, |h| {
                 h.child(
-                    Button::new("detach")
+                    ui::icon_button("detach", IconName::ExternalLink, show_window)
                         .ghost()
                         .small()
-                        .icon(IconName::ExternalLink)
-                        .accessibility_label(show_window)
-                        .tooltip(show_window)
                         .on_click(cx.listener(|this, _, w, cx| {
                             this.stop();
                             cx.notify();
@@ -508,58 +505,49 @@ impl Detail {
                     })),
             )
             .child(
-                Button::new("detail-star")
-                    .secondary()
-                    .label(if favorite {
-                        l.tr(Msg::RemoveFavorite)
-                    } else {
-                        l.tr(Msg::AddFavorite)
-                    })
-                    .small()
-                    .h_7()
-                    .text_sm()
-                    .icon(if favorite {
+                ui::icon_button(
+                    "detail-star",
+                    if favorite {
                         IconName::StarFill
                     } else {
                         IconName::Star
-                    })
-                    .accessibility_label(star.clone())
-                    .tooltip(star)
-                    .disabled(
-                        state.editing
-                            || state.importing
-                            || state.starring.contains(&self.target.address),
-                    )
-                    .on_click(cx.listener(|this, _, w, cx| {
-                        this.session
-                            .update(cx, |s, cx| s.toggle_target(this.target.clone(), w, cx));
-                    })),
+                    },
+                    star,
+                )
+                .secondary()
+                .label(if favorite {
+                    l.tr(Msg::RemoveFavorite)
+                } else {
+                    l.tr(Msg::AddFavorite)
+                })
+                .small()
+                .h_7()
+                .text_sm()
+                .disabled(
+                    state.editing
+                        || state.importing
+                        || state.starring.contains(&self.target.address),
+                )
+                .on_click(cx.listener(|this, _, w, cx| {
+                    this.session
+                        .update(cx, |s, cx| s.toggle_target(this.target.clone(), w, cx));
+                })),
             )
             .child(
-                Button::new("copy-address")
-                    .when(!compact, |b| b.label(copy))
+                ui::toolbar_button("copy-address", IconName::Copy, copy, compact)
                     .when(compact, |b| b.w_7())
-                    .small()
                     .h_7()
                     .text_sm()
-                    .icon(IconName::Copy)
-                    .accessibility_label(copy)
-                    .tooltip(copy)
                     .on_click(move |_, w, cx| {
                         cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(address.clone()));
                         w.push_notification(Notification::success(l.tr(Msg::AddressCopied)), cx);
                     }),
             )
             .child(
-                Button::new("detail-refresh")
-                    .when(!compact, |b| b.label(refresh))
+                ui::toolbar_button("detail-refresh", IconName::RefreshCw, refresh, compact)
                     .when(compact, |b| b.w_7())
-                    .small()
                     .h_7()
                     .text_sm()
-                    .icon(IconName::RefreshCw)
-                    .tooltip(refresh)
-                    .accessibility_label(refresh)
                     .disabled(self.query.is_some())
                     .loading(self.query.is_some())
                     .on_click(cx.listener(|this, _, w, cx| this.refresh(w, cx))),
@@ -622,33 +610,17 @@ impl Detail {
             (l.tr(Msg::Version), row.version.as_deref()),
             (l.tr(Msg::QueryPort), query.as_deref()),
         ];
-        let t = cx.theme();
-        let mut list = v_flex()
-            .gap_1p5()
-            .p_3()
-            .rounded(t.radius * 1.25)
-            .border_1()
-            .border_color(t.border);
+        let mut list = ui::inset(cx).gap_1p5().p_3();
         for (ix, (label, value)) in fields.into_iter().enumerate() {
             if let Some(value) = value.filter(|v| !v.trim().is_empty()) {
                 list = list.child(
-                    h_flex()
-                        .h_5()
-                        .gap_2()
-                        .child(
-                            div()
-                                .w(rems(5.5))
-                                .flex_shrink_0()
-                                .text_color(t.muted_foreground)
-                                .child(label),
-                        )
-                        .child(
-                            h_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(detail_text(format!("detail-field-{ix}"), value)),
-                        ),
+                    ui::property_row(label, rems(5.5), cx).h_5().gap_2().child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(detail_text(format!("detail-field-{ix}"), value)),
+                    ),
                 );
             }
         }
@@ -661,7 +633,11 @@ impl Detail {
                     .child(l.tr(Msg::Snapshot)),
             )
             .child(list)
-            .child(h_flex().child(table::badge(table::primary_mode(Some(row), &[]), l, cx)))
+            .child(h_flex().child(server_table::badge(
+                table::primary_mode(Some(row), &[]),
+                l,
+                cx,
+            )))
     }
 
     fn player_count(&self) -> usize {
@@ -793,15 +769,7 @@ impl Detail {
             .when(self.player_count() == 0, |v| v.pb_4())
             .gap_5()
             .when_some(error, |view, message| {
-                view.child(
-                    div()
-                        .id("detail-error")
-                        .test_support()
-                        .role(gpui_kit::Role::Alert)
-                        .aria_label(message.clone())
-                        .text_color(cx.theme().danger)
-                        .child(message),
-                )
+                view.child(ui::inline_error("detail-error", message, cx))
             })
             .when_some(self.row(), |view, row| {
                 view.child(self.metadata(row, l, cx))
@@ -931,6 +899,39 @@ mod tests {
                 assert!(caption.bounds().right() <= w.find("minimize").bounds().left());
             });
             until(&rt, cx, |cx| detail.read(cx).data.is_some());
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn compact_toolbar_keeps_action_names_and_disables_refresh_while_busy(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::test_support::frame;
+        let (rt, handle, detail, _) = view(cx, |s, w, cx| {
+            s.update(cx, |state, _| state.locale = Locale::En);
+            Detail::new(s, target(sandbox::sample(1)), true, w, cx)
+        })
+        .await;
+        until(&rt, cx, |cx| detail.read(cx).data.is_some());
+        for (width, compact) in [(800., false), (480., true)] {
+            cx.simulate_window_resize(handle, size(px(width), px(560.)));
+            frame(cx, handle, |w, cx| {
+                for (id, label) in [
+                    ("copy-address", Msg::CopyAddress),
+                    ("detail-refresh", Msg::Refresh),
+                ] {
+                    let button = w.find(id);
+                    assert!(button.visible());
+                    assert_eq!(button.label(), Some(Locale::En.tr(label)));
+                    assert_eq!(
+                        button.bounds().size.width == button.bounds().size.height,
+                        compact
+                    );
+                }
+                w.click("detail-refresh", cx);
+                assert_eq!(w.find("detail-refresh").disabled(), Some(true));
+            });
+            until(&rt, cx, |cx| detail.read(cx).query.is_none());
         }
     }
 

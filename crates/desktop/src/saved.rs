@@ -7,13 +7,13 @@ use crate::{
     browser::{Find, Refresh},
     detail,
     locale::{Locale, Msg},
-    models::{
-        FavoriteGroup, SavedServerSnapshotQueryTarget as Target, ServerBrowserSettings,
-        ServerSnapshot,
-    },
+    models::{FavoriteGroup, SavedServerSnapshotQueryTarget as Target, ServerSnapshot},
     session::{LibraryChanged, PreferencesChanged, Session, SnapshotChanged},
-    table::{self, Sort},
-    theme,
+    table::{self, Field, Sort},
+    ui::{
+        self,
+        server_table::{Action, Layout, RowAction, Update, sort_button},
+    },
 };
 use edit::Intent;
 use gpui_kit::{
@@ -24,20 +24,19 @@ use gpui_kit::{
         ActiveTheme, Disableable, Icon, Selectable, Sizable,
         button::{Button, ButtonVariants},
         h_flex,
-        input::{Input, InputEvent, InputState},
+        input::{InputEvent, InputState},
         menu::{DropdownMenu, PopupMenuItem},
         resizable::{ResizableState, h_resizable, resizable_panel},
         scroll::ScrollableElement,
-        table::{TableEvent, TableState},
         v_flex,
     },
     div,
     prelude::FluentBuilder as _,
     rems,
 };
-use grid::{Action, Grid};
+use grid::Grid;
 use hub_core::{SavedList, SavedRecord};
-use rows::{ColumnId, Row};
+use rows::Row;
 use std::collections::HashSet;
 
 struct GroupSelected(String, Option<String>);
@@ -69,8 +68,7 @@ pub(crate) fn group_name(group: &FavoriteGroup, l: Locale) -> &str {
 pub(crate) struct Saved {
     session: Entity<Session>,
     list: SavedList,
-    table: Entity<TableState<Grid>>,
-    grid: Entity<table::TableView<Grid>>,
+    table: ui::ServerTable<Grid>,
     search: Entity<InputState>,
     query: String,
     search_open: bool,
@@ -86,6 +84,15 @@ pub(crate) struct Saved {
     _subscriptions: Vec<Subscription>,
 }
 
+fn removal_button(id: &'static str, label: &'static str, cx: &App) -> Button {
+    let t = cx.theme();
+    ui::icon_button(id, IconName::Trash, label)
+        .small()
+        .bg(t.danger.opacity(0.1))
+        .border_color(t.transparent)
+        .text_color(t.danger)
+}
+
 impl Saved {
     pub(crate) fn new(
         list: SavedList,
@@ -95,18 +102,10 @@ impl Saved {
     ) -> Self {
         let locale = session.read(cx).locale;
         let search = cx.new(|cx| InputState::new(w, cx).placeholder(locale.tr(Msg::SearchSaved)));
-        let table = cx.new(|cx| {
-            TableState::new(Grid::new(session.clone(), locale, list), w, cx)
-                .col_movable(false)
-                .col_selectable(false)
-                .loop_selection(false)
-        });
+        let table = ui::ServerTable::new(Grid::new(locale, list), &session, w, cx);
         let splitter = cx.new(|_| ResizableState::default());
         let subscriptions = vec![
-            cx.observe(&session, |this, _, cx| {
-                this.table.update(cx, |_, cx| cx.notify());
-                cx.notify();
-            }),
+            cx.observe(&session, |_, _, cx| cx.notify()),
             cx.subscribe(&session, |this, _, _: &LibraryChanged, cx| {
                 this.rebuild(false, cx)
             }),
@@ -123,7 +122,7 @@ impl Saved {
                     this.cancel(cx);
                 }
                 let locale = this.session.read(cx).locale;
-                if !event.imported && this.table.read(cx).delegate().locale == locale {
+                if !event.imported && this.table.source(cx).locale == locale {
                     return;
                 }
                 this.search.update(cx, |s, cx| {
@@ -148,22 +147,14 @@ impl Saved {
                     this.rebuild(true, cx);
                 }
             }),
-            cx.subscribe_in(&table, w, |this, _, action: &Action, w, cx| {
+            cx.subscribe_in(table.state(), w, |this, _, action: &Action, w, cx| {
                 this.act(action, w, cx)
-            }),
-            cx.subscribe(&table, |_, table, ev: &TableEvent, cx| {
-                if let TableEvent::ColumnWidthsChanged(widths) = ev {
-                    table.update(cx, |state, _| {
-                        state.delegate_mut().widths.clone_from(widths)
-                    });
-                }
             }),
         ];
         let mut this = Self {
             list,
             session,
             search,
-            grid: cx.new(|_| table::TableView::new(&table)),
             table,
             splitter,
             sidebar: true,
@@ -217,8 +208,9 @@ impl Saved {
             }
         }
         rows.retain(|row| row.matches(&self.query, locale));
-        if let Some((col, asc)) = self.table.read(cx).delegate().sort.0 {
-            col.order(&mut rows, asc, locale);
+        let sort = self.table.source(cx).sort;
+        if sort.field().is_some() {
+            rows.sort_by(|a, b| sort.compare(a.into(), b.into(), locale));
         }
         self.rows = rows;
         self.page = if reset {
@@ -234,35 +226,32 @@ impl Saved {
         let start = (self.page - 1) * self.page_size;
         let end = (start + self.page_size).min(self.rows.len());
         let locale = self.session.read(cx).locale;
-        self.table.update(cx, |state, cx| {
-            let g = state.delegate_mut();
+        self.table.update(cx, |g| {
             g.locale = locale;
-            g.filtered = !self.query.is_empty();
             g.rows = self.rows[start..end].to_vec();
             if reset {
                 g.chosen.clear();
+                Update::Reset
             } else {
                 g.chosen.retain(|id| g.rows.iter().any(|r| r.id == *id));
-            }
-            state.refresh(cx);
-            if reset {
-                state.scroll_to_row(0, cx);
+                Update::Reorder
             }
         });
         cx.notify();
     }
 
     fn act(&mut self, action: &Action, w: &mut Window, cx: &mut Context<Self>) {
-        let id = match action {
+        let (command, id) = match action {
             Action::Sort(col) => {
-                self.table
-                    .update(cx, |t, _| t.delegate_mut().sort.toggle(*col));
+                self.table.update(cx, |grid| {
+                    grid.sort.toggle(*col);
+                    Update::Unchanged
+                });
                 self.rebuild(true, cx);
                 return;
             }
             Action::Check(_, _) | Action::All(_) => {
-                self.table.update(cx, |t, cx| {
-                    let grid = t.delegate_mut();
+                self.table.update(cx, |grid| {
                     match action {
                         Action::Check(id, true) => {
                             grid.chosen.insert(id.clone());
@@ -275,21 +264,16 @@ impl Saved {
                         }
                         _ => grid.chosen.clear(),
                     }
-                    cx.notify();
+                    Update::Repaint
                 });
                 cx.notify();
                 return;
             }
-            Action::Open(id)
-            | Action::Join(id)
-            | Action::Star(id)
-            | Action::Edit(id)
-            | Action::Delete(id) => id,
+            Action::Row(command, id) => (command, id),
         };
         let Some(row) = self
             .table
-            .read(cx)
-            .delegate()
+            .source(cx)
             .rows
             .iter()
             .find(|r| r.id == *id)
@@ -297,15 +281,15 @@ impl Saved {
         else {
             return;
         };
-        match action {
-            Action::Open(_) => detail::open(&self.session, row.target, false, w, cx),
-            Action::Join(_) => self.session.update(cx, |s, cx| {
+        match command {
+            RowAction::Open => detail::open(&self.session, row.target, false, w, cx),
+            RowAction::Join => self.session.update(cx, |s, cx| {
                 s.join_saved(row.target, row.records[0].clone(), self.list, w, cx)
             }),
-            Action::Star(_) => self
+            RowAction::Star => self
                 .session
                 .update(cx, |s, cx| s.toggle_target(row.target, w, cx)),
-            Action::Edit(_) => {
+            RowAction::Edit => {
                 let favorite = self
                     .session
                     .read(cx)
@@ -318,8 +302,7 @@ impl Saved {
                     self.edit(Intent::Favorite(Some(Box::new(entry))), w, cx);
                 }
             }
-            Action::Delete(_) => self.confirm_delete(row.records, w, cx),
-            _ => {}
+            RowAction::Delete => self.confirm_delete(row.records, w, cx),
         }
     }
 
@@ -334,7 +317,7 @@ impl Saved {
     }
 
     fn selected(&self, cx: &App) -> Vec<SavedRecord> {
-        let grid = self.table.read(cx).delegate();
+        let grid = self.table.source(cx);
         grid.rows
             .iter()
             .filter(|row| grid.chosen.contains(&row.id))
@@ -421,16 +404,17 @@ impl Saved {
                         )
                         .when(active && group.id != "default", |v| {
                             v.child(
-                                Button::new("delete-group")
-                                    .ghost()
-                                    .small()
-                                    .icon(IconName::Trash)
-                                    .disabled(busy)
-                                    .accessibility_label(l.tr(Msg::ConfirmDeleteGroup))
-                                    .tooltip(l.tr(Msg::ConfirmDeleteGroup))
-                                    .on_click(cx.listener(move |this, _, w, cx| {
-                                        this.delete_group(delete.clone(), w, cx)
-                                    })),
+                                ui::icon_button(
+                                    "delete-group",
+                                    IconName::Trash,
+                                    l.tr(Msg::ConfirmDeleteGroup),
+                                )
+                                .ghost()
+                                .small()
+                                .disabled(busy)
+                                .on_click(cx.listener(
+                                    move |this, _, w, cx| this.delete_group(delete.clone(), w, cx),
+                                )),
                             )
                         }),
                 );
@@ -474,13 +458,10 @@ impl Saved {
         let label = l.tr(Msg::GroupActions);
         let owner = cx.weak_entity();
         let group = group.clone();
-        Button::new("group-menu")
+        ui::icon_button("group-menu", IconName::Ellipsis, label)
             .small()
             .ghost()
-            .icon(IconName::Ellipsis)
             .disabled(state.importing || state.editing)
-            .tooltip(label)
-            .accessibility_label(label)
             .dropdown_menu(move |menu, _, _| {
                 let rename = owner.clone();
                 let edit = group.clone();
@@ -518,7 +499,7 @@ impl Saved {
         } else {
             l.tr(Msg::RefreshHistory)
         };
-        let chosen = self.table.read(cx).delegate().chosen.len();
+        let chosen = self.table.source(cx).chosen.len();
         let (caption, summary) = if fav {
             let count = s.library.favorites.len();
             (l.tr(Msg::FavoriteServers), l.saved_count(count))
@@ -530,33 +511,28 @@ impl Saved {
             };
             (l.tr(Msg::RecentConnections), summary)
         };
-        let mut bar = theme::heading(caption)
-            .child(theme::meta(summary, cx))
-            .child(div().flex_1())
-            .when(fav, |h| {
-                h.child(
-                    Button::new("group-sidebar")
-                        .when(!compact, |b| {
-                            b.label(if self.sidebar {
-                                l.tr(Msg::HideGroups)
-                            } else {
-                                l.tr(Msg::ShowGroups)
-                            })
-                        })
-                        .small()
-                        .icon(if self.sidebar {
-                            IconName::PanelLeftClose
+        let mut bar = ui::page_header(caption, Some(summary), cx).when(fav, |h| {
+            let icon = if self.sidebar {
+                IconName::PanelLeftClose
+            } else {
+                IconName::PanelLeftOpen
+            };
+            h.child(
+                ui::icon_button("group-sidebar", icon, sidebar)
+                    .when(!compact, |b| {
+                        b.label(if self.sidebar {
+                            l.tr(Msg::HideGroups)
                         } else {
-                            IconName::PanelLeftOpen
+                            l.tr(Msg::ShowGroups)
                         })
-                        .accessibility_label(sidebar)
-                        .tooltip(sidebar)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.sidebar = !this.sidebar;
-                            cx.notify();
-                        })),
-                )
-            });
+                    })
+                    .small()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.sidebar = !this.sidebar;
+                        cx.notify();
+                    })),
+            )
+        });
         if !fav {
             bar = bar
                 .when(chosen > 0, |h| h.child(self.delete_button(compact, cx)))
@@ -577,11 +553,8 @@ impl Saved {
             None => refresh.to_owned(),
         };
         bar = bar.child(
-            Button::new("refresh-saved")
+            ui::icon_button("refresh-saved", IconName::RefreshCw, hint)
                 .small()
-                .icon(IconName::RefreshCw)
-                .accessibility_label(hint.clone())
-                .tooltip(hint)
                 .when(!compact, |b| b.label(l.tr(Msg::Refresh)))
                 .loading(self.batch.is_some())
                 .disabled(busy || empty || self.batch.is_some())
@@ -591,11 +564,8 @@ impl Saved {
             let label = l.tr(Msg::NewGroup);
             bar = bar
                 .child(
-                    Button::new("create-group")
+                    ui::icon_button("create-group", IconName::Plus, label)
                         .small()
-                        .icon(IconName::Plus)
-                        .accessibility_label(label)
-                        .tooltip(label)
                         .when(!compact, |b| b.label(l.tr(Msg::Group)))
                         .disabled(busy)
                         .on_click(
@@ -616,14 +586,8 @@ impl Saved {
                 );
         } else {
             bar = bar.child(
-                Button::new("clear-history")
-                    .small()
-                    .icon(IconName::Trash)
-                    .bg(cx.theme().danger.opacity(0.1))
-                    .border_color(cx.theme().transparent)
-                    .text_color(cx.theme().danger)
+                removal_button("clear-history", l.tr(Msg::ClearHistory), cx)
                     .label(l.tr(Msg::ClearHistoryShort))
-                    .accessibility_label(l.tr(Msg::ClearHistory))
                     .disabled(busy || s.library.history.is_empty() || !s.joining.is_empty())
                     .on_click(cx.listener(|this, _, w, cx| {
                         let rows = this
@@ -645,14 +609,7 @@ impl Saved {
     fn delete_button(&self, compact: bool, cx: &Context<Self>) -> impl IntoElement {
         let s = self.session.read(cx);
         let label = s.locale.tr(Msg::DeleteSelected);
-        Button::new("delete-entries")
-            .small()
-            .icon(IconName::Trash)
-            .bg(cx.theme().danger.opacity(0.1))
-            .border_color(cx.theme().transparent)
-            .text_color(cx.theme().danger)
-            .accessibility_label(label)
-            .tooltip(label)
+        removal_button("delete-entries", label, cx)
             .when(!compact, |b| b.label(label))
             .disabled(s.importing || s.editing)
             .on_click(cx.listener(|this, _, w, cx| this.confirm_delete(this.selected(cx), w, cx)))
@@ -691,7 +648,7 @@ impl Saved {
         let s = self.session.read(cx);
         let l = s.locale;
         let group = s.library.groups.iter().find(|g| g.id == self.group);
-        let chosen = self.table.read(cx).delegate().chosen.len();
+        let chosen = self.table.source(cx).chosen.len();
         let move_label = l.tr(Msg::MoveToGroup);
         h_flex()
             .flex_shrink_0()
@@ -725,12 +682,7 @@ impl Saved {
                         .child(l.selected(chosen)),
                 )
                 .child(
-                    Button::new("move-entries")
-                        .small()
-                        .icon(IconName::Folder)
-                        .accessibility_label(move_label)
-                        .tooltip(move_label)
-                        .when(!compact, |b| b.label(move_label))
+                    ui::toolbar_button("move-entries", IconName::Folder, move_label, compact)
                         .disabled(s.importing || s.editing || s.library.groups.len() < 2)
                         .on_click(cx.listener(|this, _, w, cx| {
                             let ids = this.selected(cx).into_iter().map(|r| r.id).collect();
@@ -768,26 +720,17 @@ impl Saved {
             .border_color(cx.theme().border)
             .child(
                 div().flex_1().min_w_0().child(
-                    Input::new(&self.search)
-                        .id("saved-search")
-                        .bg(cx.theme().muted.opacity(0.7))
-                        .border_color(cx.theme().transparent)
-                        .cleanable(true)
-                        .aria_label(l.tr(Msg::SearchRecords))
-                        .prefix(
-                            Icon::new(IconName::Search)
-                                .small()
-                                .text_color(cx.theme().muted_foreground),
-                        ),
+                    ui::SearchInput::new("saved-search", &self.search, l.tr(Msg::SearchRecords))
+                        .compact(),
                 ),
             )
             .when(!self.favorites(), |bar| {
-                let count = ColumnId::Count;
+                let count = Field::Count;
                 bar.child(
-                    table::sort_button(
+                    sort_button(
                         "saved-sort-Count".into(),
                         l.tr(Msg::Joins),
-                        self.table.read(cx).delegate().sort.icon(count),
+                        self.table.source(cx).sort.icon(count),
                         cx,
                     )
                     .on_click(
@@ -797,32 +740,40 @@ impl Saved {
             })
     }
 
-    fn size_menu(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn go_to_page(&mut self, page: usize, w: &mut Window, cx: &mut Context<Self>) {
+        self.page = page.clamp(1, self.rows.len().div_ceil(self.page_size).max(1));
+        self.show_page(true, cx);
+        self.refresh(w, cx);
+    }
+
+    fn pagination(&self, cx: &Context<Self>) -> ui::PaginationBar {
         let l = self.session.read(cx).locale;
-        let size = self.page_size;
-        let owner = cx.weak_entity();
-        Button::new("saved-page-size")
-            .min_w_20()
-            .label(l.page_size(size))
-            .dropdown_caret(true)
-            .dropdown_menu(move |mut menu, _, _| {
-                for value in ServerBrowserSettings::PAGE_SIZES {
-                    let owner = owner.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(l.page_size(value))
-                            .checked(value == size)
-                            .on_click(move |_, w, cx| {
-                                let _ = owner.update(cx, |this, cx| {
-                                    this.page_size = value;
-                                    this.page = 1;
-                                    this.show_page(true, cx);
-                                    this.refresh(w, cx);
-                                });
-                            }),
-                    );
-                }
-                menu
-            })
+        let icon = if self.search_open {
+            IconName::X
+        } else {
+            IconName::Search
+        };
+        let find = ui::icon_button("find-saved", icon, l.tr(Msg::SearchRecords))
+            .small()
+            .ghost()
+            .on_click(cx.listener(|this, _, w, cx| this.show_search(!this.search_open, w, cx)));
+        let sizes = ui::page_size_menu(
+            "saved-page-size",
+            self.page_size,
+            l,
+            cx.listener(|this, size: &usize, w, cx| {
+                this.page_size = *size;
+                this.go_to_page(1, w, cx);
+            }),
+        );
+        ui::PaginationBar::new(
+            "pagination",
+            self.page,
+            self.rows.len().div_ceil(self.page_size),
+            l,
+            cx.listener(|this, page: &usize, w, cx| this.go_to_page(*page, w, cx)),
+        )
+        .actions(h_flex().gap_2().child(find).child(sizes))
     }
 }
 
@@ -834,52 +785,21 @@ impl gpui_kit::Focusable for Saved {
 
 impl Render for Saved {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let l = self.session.read(cx).locale;
         let compact = w.viewport_size().width < w.rem_size() * 66.;
         let total = self.rows.len();
         let rem = w.rem_size();
         let grouped = self.favorites() && self.sidebar;
         // On narrow windows the page controls need the full panel width.
-        let mut footer = (total > 0 || self.search_open).then(|| {
-            table::footer(
-                self.page,
-                total.div_ceil(self.page_size),
-                l,
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("find-saved")
-                            .small()
-                            .ghost()
-                            .icon(if self.search_open {
-                                IconName::X
-                            } else {
-                                IconName::Search
-                            })
-                            .accessibility_label(l.tr(Msg::SearchRecords))
-                            .tooltip(l.tr(Msg::SearchRecords))
-                            .on_click(cx.listener(|this, _, w, cx| {
-                                this.show_search(!this.search_open, w, cx)
-                            })),
-                    )
-                    .child(self.size_menu(cx)),
-                cx.listener(|this, page: &usize, w, cx| {
-                    this.page = (*page).clamp(1, this.rows.len().div_ceil(this.page_size).max(1));
-                    this.show_page(true, cx);
-                    this.refresh(w, cx);
-                }),
-                cx,
-            )
-        });
+        let mut footer = (total > 0 || self.search_open).then(|| self.pagination(cx));
         let grid = v_flex()
             .size_full()
             .min_w_0()
             .when(self.favorites(), |v| v.child(self.toolbar(compact, cx)))
             .when(self.search_open, |v| v.child(self.search_bar(cx)))
             .child(div().flex_1().min_h_0().child(if total == 0 {
-                self.table.read(cx).delegate().empty(cx)
+                self.empty(cx)
             } else {
-                table::grid(&self.grid)
+                self.table.element()
             }))
             .when(!grouped || !compact, |v| v.children(footer.take()));
         let body = if grouped {
@@ -902,23 +822,14 @@ impl Render for Saved {
         } else {
             grid.into_any_element()
         };
-        theme::page()
+        ui::page()
             .key_context("Saved")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Find, w, cx| this.show_search(true, w, cx)))
             .on_action(cx.listener(|this, _: &Refresh, w, cx| this.refresh(w, cx)))
-            .on_action(cx.listener(|this, _: &table::Inspect, w, cx| {
-                let grid = this.table.read(cx);
-                if let Some(row) = grid
-                    .selected_row()
-                    .and_then(|ix| grid.delegate().rows.get(ix))
-                {
-                    detail::open(&this.session, row.target.clone(), false, w, cx);
-                }
-            }))
             .child(self.heading(compact, cx))
             .child(
-                theme::panel(cx)
+                ui::panel(cx)
                     .child(div().flex_1().min_h_0().child(body))
                     .children(footer),
             )

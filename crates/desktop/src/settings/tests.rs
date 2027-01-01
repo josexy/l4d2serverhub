@@ -237,6 +237,27 @@ async fn steam_test_does_not_save_and_switching_back_preserves_http_and_browser_
 }
 
 #[gpui_kit::test]
+async fn narrow_settings_stack_controls_and_keep_log_actions_aligned(cx: &mut TestAppContext) {
+    use gpui_kit::{px, size};
+    let (_rt, handle, _, _) = view(cx, Settings::new).await;
+    cx.simulate_window_resize(handle, size(px(650.), px(600.)));
+    frame(cx, handle, |w, _| {
+        let source = w.find("source").bounds();
+        let field = w.find("http-timeout").bounds();
+        assert!(source.left() < w.viewport_size().width * 0.25);
+        assert_eq!(source.left(), field.left());
+        assert_eq!(source.size.width, field.size.width);
+        assert!(field.top() > source.bottom());
+    });
+    scroll_down(cx, handle, "http-timeout");
+    frame(cx, handle, |w, _| {
+        let actions = w.find("open-logs").bounds();
+        assert_eq!(actions.left(), w.find("log-level").bounds().left());
+        assert!(w.find("clear-logs").bounds().right() <= w.viewport_size().width);
+    });
+}
+
+#[gpui_kit::test]
 async fn settings_share_one_scroll_area_and_invalid_fields_cannot_be_saved(
     cx: &mut TestAppContext,
 ) {
@@ -349,11 +370,17 @@ async fn preview_copy_and_validated_import_preserve_local_history_and_key(cx: &m
     };
     paste(cx, r#"{"version":99}"#);
     frame(cx, handle, |w, _| {
+        assert!(
+            w.find("import-error")
+                .label()
+                .is_some_and(|s| !s.is_empty())
+        );
         assert_eq!(w.find("replace-data").disabled(), Some(true))
     });
     let original = rt.block_on(sample_backup_json());
     paste(cx, &original);
     frame(cx, handle, |w, _| {
+        assert!(w.try_find("import-error").is_none());
         assert_ne!(w.find("replace-data").disabled(), Some(true))
     });
     // Pasting over a checked preview must invalidate the previous confirmation.
@@ -377,6 +404,14 @@ async fn preview_copy_and_validated_import_preserve_local_history_and_key(cx: &m
     click(cx, handle, "import");
     paste(cx, &original);
     click(cx, handle, "replace-data");
+    frame(cx, handle, |w, cx| {
+        assert!(session.read(cx).importing);
+        assert_eq!(w.find("cancel-import").disabled(), Some(true));
+        assert_eq!(w.find("replace-data").disabled(), Some(true));
+        w.press("enter", cx);
+        w.press("escape", cx);
+    });
+    frame(cx, handle, |w, cx| assert!(w.has_active_dialog(cx)));
     until(&rt, cx, |cx| session.read(cx).library.favorites.len() == 3);
     cx.update(|cx| {
         let s = session.read(cx);

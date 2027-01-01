@@ -9,8 +9,8 @@ use crate::{
         AppSettings, HttpProxyMode, LanguagePreference, LogLevel, ServerDetailsDisplayMode,
         ServerDetailsQueryMode, ServerListSource, ThemePreference,
     },
-    picker::Picker,
     session::{PreferencesChanged, Session, failed_task},
+    ui::Picker,
 };
 use gpui_kit::{
     App, AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Render, Styled,
@@ -20,7 +20,7 @@ use gpui_kit::{
         ActiveTheme, Disableable, Sizable, WindowExt,
         button::{Button, ButtonVariants},
         h_flex,
-        input::{Input, InputEvent, InputState},
+        input::{InputEvent, InputState},
         notification::Notification,
         scroll::ScrollableElement,
         v_flex,

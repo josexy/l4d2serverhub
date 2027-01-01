@@ -18,7 +18,7 @@ Build and package the GPUI desktop app from the root Cargo workspace. See the [R
 ## Implementation and tests
 
 - Keep changes focused, follow existing module boundaries and preserve unrelated work. Leave generated build outputs out of commits.
-- Use GPUI Kit controls and semantic theme colors. Keep tables, toolbars and dialogs usable in narrow windows. Keep row actions independent of row selection.
+- Use GPUI Kit controls and semantic theme colors. Reuse components from [`crate::ui`](crates/desktop/src/ui.rs) where possible. Keep tables, toolbars and dialogs usable in narrow windows. Keep row actions independent of row selection.
 - Treat server addresses, proxy settings, upstream responses, imports and persisted records as untrusted. Validate addresses before networking, storage and launch. Keep `ServerSnapshot` address, IP and port consistent.
 - Build Steam URLs only from validated game addresses. Never pass raw input to a shell. Keep credentials in the system credential store and out of backups, URLs, logs and error messages. Do not add server administration features unless explicitly requested.
 - Keep public search and pagination in the upstream query layer. Use A2S only for known addresses. Details can request INFO and PLAYER. Saved lists use INFO only. Respect `a2sTimeoutMs` for UDP and `httpTimeoutMs` for HTTP. UDP does not use HTTP proxy settings.

@@ -1,15 +1,19 @@
 mod filters;
 mod history;
+mod servers;
 #[cfg(test)]
 mod tests;
 
 use crate::{
     detail,
     locale::{Locale, Msg},
-    models::{ServerBrowserSettings, ServerQueryParams, ServerQueryResult, ServerSnapshot},
+    models::{ServerBrowserSettings, ServerQueryParams, ServerQueryResult},
     session::{PreferencesChanged, Session, SnapshotChanged, failed_task},
-    table::{self, RowAction, Servers},
-    theme,
+    table,
+    ui::{
+        self,
+        server_table::{Action, RowAction, Update},
+    },
 };
 use chrono::{DateTime, Utc};
 use gpui_kit::{
@@ -20,15 +24,15 @@ use gpui_kit::{
         ActiveTheme, Disableable, Icon, Sizable, WindowExt,
         button::Button,
         h_flex,
-        input::{Input, InputEvent, InputState},
+        input::{InputEvent, InputState},
         notification::Notification,
-        table::{TableEvent, TableState},
         v_flex,
     },
     div,
     prelude::FluentBuilder as _,
 };
 use hub_core::{errors::AppError, search_history_store};
+use servers::Servers;
 use std::time::Duration;
 use tokio_util::task::AbortOnDropHandle;
 
@@ -40,8 +44,7 @@ pub(crate) struct Browser {
     focus: FocusHandle,
     locale: Locale,
     search: Entity<InputState>,
-    table: Entity<TableState<Servers>>,
-    grid: Entity<table::TableView<Servers>>,
+    table: ui::ServerTable<Servers>,
     params: ServerQueryParams,
     total: usize,
     displayed: (usize, usize, usize),
@@ -74,7 +77,7 @@ impl Browser {
         if self.request.is_some() || self.total != total || self.displayed.2 == 0 {
             return None;
         }
-        let rows = self.table.read(cx).delegate();
+        let rows = self.table.source(cx);
         Some((
             rows.row(0).address.clone(),
             rows.row(self.displayed.2 - 1).address.clone(),
@@ -94,13 +97,7 @@ impl Browser {
                 .placeholder(locale.tr(Msg::SearchServers))
                 .default_value(params.filters.query.clone())
         });
-        let table = cx.new(|cx| {
-            let servers = Servers::new(locale, session.clone());
-            TableState::new(servers, window, cx)
-                .col_movable(false)
-                .col_selectable(false)
-                .loop_selection(false)
-        });
+        let table = ui::ServerTable::new(Servers::new(locale), &session, window, cx);
         let history = history::HistoryPopup::new(cx);
         let subscriptions = vec![
             cx.on_focus_in(&history.focus, window, |this, _, cx| this.show_history(cx)),
@@ -132,35 +129,24 @@ impl Browser {
                             this.hide_history(cx);
                             this.remember_now(cx);
                             this.query(false, cx);
-                            cx.focus_view(&this.table, window);
+                            cx.focus_view(this.table.state(), window);
                         }
                         _ => {}
                     }
                 },
             ),
-            cx.subscribe_in(&table, window, |this, _, action: &RowAction, window, cx| {
-                this.handle_row(action, window, cx)
-            }),
-            cx.subscribe(&table, |_, table, ev: &TableEvent, cx| {
-                if let TableEvent::ColumnWidthsChanged(widths) = ev {
-                    table.update(cx, |t, _| t.delegate_mut().keep_widths(widths));
-                }
-            }),
-            cx.observe(&session, |this, _, cx| {
-                this.table.update(cx, |_, cx| cx.notify());
-            }),
+            cx.subscribe_in(
+                table.state(),
+                window,
+                |this, _, action: &Action, window, cx| this.handle_table(action, window, cx),
+            ),
             cx.subscribe_in(
                 &session,
                 window,
                 |this, _, ev: &PreferencesChanged, w, cx| this.on_settings(ev, w, cx),
             ),
             cx.subscribe(&session, |this, _, ev: &SnapshotChanged, cx| {
-                this.table
-                    .update(cx, |table, cx| match table.delegate_mut().replace(&ev.0) {
-                        table::SnapshotUpdate::Unchanged => {}
-                        table::SnapshotUpdate::Repaint => cx.notify(),
-                        table::SnapshotUpdate::Reorder => table.refresh(cx),
-                    });
+                this.table.update(cx, |servers| servers.replace(&ev.0));
             }),
         ];
         let mut this = Self {
@@ -169,7 +155,6 @@ impl Browser {
             focus: cx.focus_handle(),
             locale,
             search,
-            grid: cx.new(|_| table::TableView::new(&table)),
             table,
             params,
             total: 0,
@@ -219,13 +204,12 @@ impl Browser {
                 state.set_value(self.params.filters.query.clone(), window, cx);
             }
         });
-        self.table.update(cx, |t, cx| {
-            let delegate = t.delegate_mut();
-            delegate.set_locale(self.locale);
+        self.table.update(cx, |servers| {
+            servers.set_locale(self.locale);
             if event.network {
-                delegate.set_rows(Vec::new());
+                servers.set_rows(Vec::new());
             }
-            t.refresh(cx);
+            Update::Reorder
         });
         if event.network {
             self.total = 0;
@@ -417,11 +401,12 @@ impl Browser {
         self.params.page = page.page.max(1);
         self.displayed = (self.params.page, page.page_size.max(1), page.items.len());
         self.refreshed = page.refreshed_at;
-        self.table.update(cx, |table, cx| {
-            table.delegate_mut().set_rows(page.items);
-            table.refresh(cx);
+        self.table.update(cx, |servers| {
+            servers.set_rows(page.items);
             if reset {
-                table.scroll_to_row(0, cx);
+                Update::Reset
+            } else {
+                Update::Reorder
             }
         });
     }
@@ -434,37 +419,30 @@ impl Browser {
         self.query(true, cx);
     }
 
-    fn handle_row(&mut self, action: &RowAction, window: &mut Window, cx: &mut Context<Self>) {
-        let address = match action {
-            RowAction::Open(id) | RowAction::Favorite(id) | RowAction::Join(id) => id,
+    fn handle_table(&mut self, action: &Action, window: &mut Window, cx: &mut Context<Self>) {
+        let (command, address) = match action {
+            Action::Row(command, address) => (command, address),
+            Action::Sort(field) => {
+                self.table.update(cx, |servers| {
+                    servers.sort_by(*field);
+                    Update::Reorder
+                });
+                return;
+            }
+            Action::Check(..) | Action::All(_) => return,
         };
-        let Some(row) = self.table.read(cx).delegate().by_address(address).cloned() else {
+        let Some(row) = self.table.source(cx).by_address(address).cloned() else {
             return;
         };
-        match action {
-            RowAction::Open(_) => self.inspect(row, window, cx),
-            RowAction::Favorite(_) => self
+        match command {
+            RowAction::Open => detail::open(&self.session, detail::target(row), false, window, cx),
+            RowAction::Star => self
                 .session
                 .update(cx, |state, cx| state.toggle_favorite(row, window, cx)),
-            RowAction::Join(_) => self.session.update(cx, |state, cx| {
+            RowAction::Join => self.session.update(cx, |state, cx| {
                 state.join(address.clone(), Some(row), window, cx)
             }),
-        }
-    }
-
-    fn inspect(&self, row: ServerSnapshot, window: &mut Window, cx: &mut Context<Self>) {
-        detail::open(&self.session, detail::target(row), false, window, cx);
-    }
-
-    fn inspect_selection(
-        &mut self,
-        _: &table::Inspect,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let table = self.table.read(cx);
-        if let Some(ix) = table.selected_row() {
-            self.inspect(table.delegate().row(ix).clone(), window, cx);
+            RowAction::Edit | RowAction::Delete => {}
         }
     }
 }
@@ -529,36 +507,30 @@ impl Render for Browser {
         } else {
             format!("{start}-{last} / {}", self.total)
         };
-        theme::page()
+        ui::page()
             .key_context("Browser")
             .track_focus(&self.focus)
-            .on_action(cx.listener(Self::inspect_selection))
             .on_action(cx.listener(|this, _: &Find, w, cx| {
                 cx.focus_view(&this.search, w);
                 this.show_history(cx);
             }))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.refresh(cx)))
             .child(
-                theme::heading(title)
-                    .child(theme::meta(summary, cx))
-                    .child(div().flex_1())
-                    .children(recent.map(|value| {
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(l.last_updated(&value))
-                    })),
+                ui::page_header(title, Some(summary), cx).children(recent.map(|value| {
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(l.last_updated(&value))
+                })),
             )
             .child(
-                theme::panel(cx)
+                ui::panel(cx)
                     .child(self.toolbar(window, cx))
                     .when_some(self.error.as_ref().filter(|_| count > 0), |v, err| {
                         v.child(
-                            div()
+                            ui::inline_error("browser-error", l.error(err), cx)
                                 .px_4()
-                                .pb_2()
-                                .text_color(cx.theme().danger)
-                                .child(l.error(err)),
+                                .pb_2(),
                         )
                     })
                     .when(self.partial, |v| {
@@ -580,19 +552,18 @@ impl Render for Browser {
                             .child(if count == 0 {
                                 self.empty(cx)
                             } else {
-                                table::grid(&self.grid)
+                                self.table.element()
                             }),
                     )
-                    .child(table::footer(
+                    .child(ui::PaginationBar::new(
+                        "pagination",
                         page,
                         self.total.div_ceil(size),
                         l,
-                        div(),
                         cx.listener(|this, page: &usize, _, cx| {
                             this.params.page = *page;
                             this.query(false, cx);
                         }),
-                        cx,
                     )),
             )
     }

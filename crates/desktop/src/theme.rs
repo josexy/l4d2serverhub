@@ -1,16 +1,10 @@
-//! Shared theme colors and styles for the shell and server lists.
-use crate::locale::Msg;
+//! Hub palette, fonts and server classification colors.
+#[cfg(windows)]
+use gpui_kit::{App, component::ActiveTheme};
 use gpui_kit::{
-    App, Div, FontWeight, Hsla, ParentElement, SharedString, Styled,
-    assets::IconName,
-    component::{
-        ActiveTheme, ColorName, Disableable, Icon, Sizable, Theme, ThemeConfig, ThemeMode,
-        dialog::{DialogClose, DialogFooter},
-        h_flex,
-        tag::Tag,
-        v_flex,
-    },
-    div, rems, rgb,
+    Hsla, SharedString, Styled,
+    component::{ColorName, Sizable, Theme, ThemeConfig, ThemeMode, tag::Tag},
+    rems, rgb,
 };
 use std::rc::Rc;
 
@@ -134,72 +128,6 @@ pub(crate) fn mode_tag(mode: &str, t: &Theme) -> Tag {
         .h(rems(1.25))
         .text_xs()
         .rounded(t.radius * 0.75)
-}
-
-pub(crate) fn page() -> Div {
-    v_flex().flex_1().min_w_0().min_h_0().h_full().gap_2p5()
-}
-
-pub(crate) fn heading(title: &'static str) -> Div {
-    h_flex().flex_shrink_0().min_h_8().gap_2p5().child(
-        div()
-            .truncate()
-            .text_lg()
-            .font_weight(FontWeight::BOLD)
-            .child(title),
-    )
-}
-
-pub(crate) fn meta(text: String, cx: &App) -> Div {
-    let t = cx.theme();
-    h_flex()
-        .flex_shrink_0()
-        .justify_center()
-        .h(rems(1.625))
-        .px_2()
-        .rounded(t.radius)
-        .bg(t.group_box)
-        .border_1()
-        .border_color(t.border)
-        .text_color(t.muted_foreground)
-        .text_xs()
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(text)
-}
-
-pub(crate) fn panel(cx: &App) -> Div {
-    let t = cx.theme();
-    v_flex()
-        .flex_1()
-        .min_w_0()
-        .min_h_0()
-        .bg(t.group_box)
-        .border_1()
-        .border_color(t.border)
-        .rounded(t.radius_lg)
-}
-
-pub(crate) fn section_icon(icon: IconName, cx: &App) -> Div {
-    let t = cx.theme();
-    h_flex()
-        .size(rems(2.875))
-        .flex_shrink_0()
-        .justify_center()
-        .rounded(t.radius_lg)
-        .border_1()
-        .border_color(t.primary.opacity(0.15))
-        .bg(t.sidebar_accent)
-        .text_color(t.primary)
-        .child(Icon::new(icon).size_5())
-}
-
-pub(crate) fn dialog_footer(l: crate::locale::Locale, busy: bool) -> DialogFooter {
-    let cancel = l.tr(Msg::Cancel);
-    // Kit's DialogClose fills its parent. Give it one button slot so the
-    // cancel action doesn't stretch across the whole dialog.
-    DialogFooter::new().child(div().w_20().h_8().child(
-        DialogClose::new().trigger(|b| b.label(cancel).accessibility_label(cancel).disabled(busy)),
-    ))
 }
 
 #[cfg(test)]

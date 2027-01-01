@@ -93,8 +93,10 @@ impl Saved {
             return;
         }
         self.revision += 1;
-        self.table
-            .update(cx, |t, _| t.delegate_mut().pending.clear());
+        self.table.update(cx, |grid| {
+            grid.pending.clear();
+            Update::Unchanged
+        });
         self.rebuild(false, cx);
     }
 
@@ -172,9 +174,9 @@ impl Saved {
                 .await
             }
         }));
-        self.table.update(cx, |t, cx| {
-            t.delegate_mut().pending = seen;
-            cx.notify();
+        self.table.update(cx, |grid| {
+            grid.pending = seen;
+            Update::Repaint
         });
         let task = cx.spawn_in(w, async move |this, cx| {
             let mut updates = Vec::with_capacity(64);
@@ -189,8 +191,7 @@ impl Saved {
                         let Some(batch) = view.batch.as_mut() else {
                             return false;
                         };
-                        view.table.update(cx, |t, cx| {
-                            let grid = t.delegate_mut();
+                        view.table.update(cx, |grid| {
                             for event in updates.drain(..) {
                                 let address = event.snapshot.address.clone();
                                 if batch.progress(event) {
@@ -202,7 +203,7 @@ impl Saved {
                                     }
                                 }
                             }
-                            cx.notify();
+                            Update::Repaint
                         });
                         cx.notify();
                         true
@@ -242,8 +243,10 @@ impl Saved {
                     return;
                 }
                 view.batch.take();
-                view.table
-                    .update(cx, |t, _| t.delegate_mut().pending.clear());
+                view.table.update(cx, |grid| {
+                    grid.pending.clear();
+                    Update::Unchanged
+                });
                 let l = view.session.read(cx).locale;
                 match result {
                     Ok(Some(summary)) if !summary.failed.is_empty() => {

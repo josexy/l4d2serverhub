@@ -1,15 +1,15 @@
 use super::*;
 use crate::{
     models::{Favorite, FavoriteInput},
-    picker::Picker,
     session::{Library, failed_task},
+    ui::{Picker, dialog, form},
 };
 use gpui_kit::{
     SharedString,
     base::TestTextExt,
     component::{
         IndexPath, WindowExt,
-        input::{Textarea, TextareaState},
+        input::TextareaState,
         notification::Notification,
         searchable_list::SearchableListItem,
         select::{Select, SelectState},
@@ -265,39 +265,40 @@ pub(super) fn open(
             saving: false,
         }
     });
-    window.open_dialog(cx, move |dialog, window, cx| {
-        let busy = editor.read(cx).saving;
-        let action = editor.clone();
-        let submit = editor.clone();
-        dialog
-            .title(title)
-            .centered()
-            .width(window.rem_size() * width)
-            .keyboard(!busy)
-            .close_button(!picker && !busy)
-            .overlay_closable(!busy)
-            .child(editor.clone())
-            .on_ok(move |_, w, cx| {
-                submit.update(cx, |e, cx| {
-                    let inline = e.creating_group && !e.name.read(cx).value().trim().is_empty();
-                    e.submit(inline, w, cx);
-                });
-                false
-            })
-            .footer(
-                crate::theme::dialog_footer(l, busy).child(
-                    Button::new("save-entry")
-                        .when(destructive, |b| b.danger())
-                        .when(!destructive, |b| b.primary())
-                        .label(button)
-                        .disabled(busy)
-                        .loading(busy)
-                        .on_click(move |_, w, cx| {
-                            action.update(cx, |e, cx| e.submit(false, w, cx))
-                        }),
-                ),
-            )
-    });
+    dialog::open(
+        window,
+        cx,
+        title,
+        Some(rems(width)),
+        move |dialog, _, cx| {
+            let state = editor.read(cx);
+            let busy = state.saving;
+            let action = editor.clone();
+            let save = Button::new("save-entry")
+                .when(destructive, |b| b.danger())
+                .when(!destructive, |b| b.primary())
+                .label(button)
+                .on_click(move |_, w, cx| action.update(cx, |e, cx| e.submit(false, w, cx)));
+            let submit = editor.clone();
+            dialog
+                .close_button(!picker)
+                .child(editor.clone())
+                .on_ok(move |_, w, cx| {
+                    submit.update(cx, |e, cx| {
+                        let inline = e.creating_group && !e.name.read(cx).value().trim().is_empty();
+                        e.submit(inline, w, cx);
+                    });
+                    false
+                })
+                .footer(dialog::form_footer(
+                    "entry-error",
+                    state.error,
+                    dialog::footer(l, busy, save),
+                    cx,
+                ))
+                .when(busy, dialog::lock)
+        },
+    );
 }
 
 impl Editor {
@@ -572,7 +573,8 @@ async fn save(
 }
 
 impl Render for Editor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let compact = window.viewport_size().height < window.rem_size() * 39.;
         let l = self.session.read(cx).locale;
         let favorite = matches!(self.intent, Intent::Favorite(_));
         let group = matches!(self.intent, Intent::Group(_));
@@ -586,17 +588,10 @@ impl Render for Editor {
         let tags = l.tr(Msg::Tags);
         let notes = l.tr(Msg::Notes);
         let input = |id: &'static str, label: &'static str, state: &Entity<InputState>| {
-            v_flex().gap_1p5().child(label).child(
-                Input::new(state)
-                    .bg(cx.theme().group_box)
-                    .id(id)
-                    .aria_label(label)
-                    .disabled(self.saving),
-            )
+            form::field(label).child(form::input(id, label, state, cx).disabled(self.saving))
         };
-        v_flex()
-            .text_sm()
-            .gap_3()
+        form::stack()
+            .when(compact, |v| v.gap_2())
             .when_some(self.intent.description(l), |v, message| {
                 let message = SharedString::from(message);
                 v.child(
@@ -611,7 +606,7 @@ impl Render for Editor {
             })
             .when_some(self.group.as_ref(), |v, select| {
                 v.child(
-                    v_flex().gap_1p5().child(group_label).child(
+                    form::field(group_label).child(
                         Select::new(select)
                             .bg(cx.theme().group_box)
                             .id("entry-group")
@@ -674,35 +669,21 @@ impl Render for Editor {
             })
             .when_some(self.mode.as_ref(), |v, mode| {
                 v.child(
-                    v_flex().gap_1p5().child(notes).child(
-                        Textarea::new(&self.notes)
-                            .bg(cx.theme().group_box)
-                            .aria_label(notes)
+                    form::field(notes).child(
+                        form::textarea(notes, &self.notes, cx)
+                            .when(compact, |v| v.h(rems(3.5)))
                             .disabled(self.saving),
                     ),
                 )
                 .child(
-                    v_flex()
-                        .gap_1p5()
-                        .child(tags)
+                    form::field(tags)
                         .child(mode.select("entry-mode", tags, self.saving, cx))
                         .when(self.tag == "custom", |v| {
                             v.child(
-                                Input::new(&self.tags)
-                                    .bg(cx.theme().group_box)
-                                    .id("entry-tags")
-                                    .aria_label(l.tr(Msg::CustomTags))
+                                form::input("entry-tags", l.tr(Msg::CustomTags), &self.tags, cx)
                                     .disabled(self.saving),
                             )
                         }),
-                )
-            })
-            .when_some(self.error, |v, error| {
-                v.child(
-                    div()
-                        .text_color(cx.theme().danger)
-                        .child(error)
-                        .test_text(error),
                 )
             })
     }

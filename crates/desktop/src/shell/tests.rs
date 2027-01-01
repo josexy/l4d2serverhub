@@ -246,6 +246,55 @@ async fn about_values_align_and_scroll_in_short_windows(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
+async fn page_size_changes_are_local_to_each_list(cx: &mut TestAppContext) {
+    let (rt, w, shell, session) = view(cx, Shell::new).await;
+    let browser = cx.update(|cx| shell.read(cx).browser.clone());
+    let l = cx.update(|cx| session.read(cx).locale);
+    let loaded = |cx: &App| browser.read(cx).loaded_page(124, cx).is_some();
+    until(&rt, cx, loaded);
+    click(cx, w, "last");
+    until(&rt, cx, loaded);
+    frame(cx, w, |window, _| {
+        assert_eq!(window.find(("page", 3usize)).selected(), Some(true));
+    });
+    click(cx, w, "page-size");
+    frame(cx, w, |window, cx| {
+        let menu = window.within("popup-menu");
+        assert_eq!(menu.find_by_label(&l.page_size(50)).checked(), Some(true));
+        window.press("up", cx);
+        window.press("enter", cx);
+    });
+    until(&rt, cx, loaded);
+    frame(cx, w, |window, _| {
+        assert_eq!(window.find(("page", 1usize)).selected(), Some(true));
+        assert!(window.find(("page", 5usize)).visible());
+    });
+
+    navigate(cx, w, "favorites");
+    open_saved_search(cx, w);
+    click(cx, w, "saved-page-size");
+    frame(cx, w, |window, cx| {
+        let mut menu = window.within("popup-menu");
+        assert_eq!(menu.find_by_label(&l.page_size(50)).checked(), Some(true));
+        let option = menu.find_by_label(&l.page_size(100));
+        menu.click(option.path().last().unwrap().clone(), cx);
+    });
+    for (page, id, size) in [
+        ("history", "saved-page-size", 50),
+        ("favorites", "saved-page-size", 100),
+        ("servers", "page-size", 25),
+    ] {
+        navigate(cx, w, page);
+        if page == "history" {
+            open_saved_search(cx, w);
+        }
+        frame(cx, w, |window, _| {
+            assert_eq!(window.find(id).label(), Some(l.page_size(size).as_str()));
+        });
+    }
+}
+
+#[gpui_kit::test]
 async fn page_navigation_retains_each_search_and_unsaved_settings(cx: &mut TestAppContext) {
     let (rt, w, shell, session) = view(cx, Shell::new).await;
     fill(cx, w, "search", "战役");
