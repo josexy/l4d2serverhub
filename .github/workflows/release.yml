@@ -175,7 +175,9 @@ jobs:
             echo "A release or draft already exists for $RELEASE_TAG. Leaving it unchanged." >&2
             exit 1
           fi
-          url=$(gh release create "$RELEASE_TAG" --draft --verify-tag --target "$RELEASE_COMMIT" \
+          # An existing tag needs no --target. Supplying an older commit with
+          # different workflows requires permissions GITHUB_TOKEN cannot have.
+          url=$(gh release create "$RELEASE_TAG" --draft --verify-tag \
             --prerelease="$PRERELEASE" --title "L4D2 Server Hub $RELEASE_TAG" --notes "$RELEASE_BODY" ./*)
 
           # Publish only the draft created above, with every file intact.
