@@ -593,9 +593,12 @@ impl SplitAssembly {
         if assembly.parts.iter().any(Option::is_none) {
             return Ok(None);
         }
-        Ok(Some(
-            assembly.parts.iter().flatten().flatten().copied().collect(),
-        ))
+        let mut payload: Vec<u8> = assembly.parts.iter().flatten().flatten().copied().collect();
+        let header = SIMPLE_RESPONSE_HEADER.to_le_bytes();
+        if payload.starts_with(&header) {
+            payload.drain(..header.len());
+        }
+        Ok(Some(payload))
     }
 }
 
@@ -664,7 +667,7 @@ pub(crate) fn snapshot_from_query_error(
     error: AppError,
     refreshed_at: chrono::DateTime<Utc>,
 ) -> AppResult<ServerSnapshot> {
-    let message = error.to_string();
+    let message = crate::errors::query_error_summary(&error.to_string());
     if let Some(mut snapshot) = target.matching_snapshot().cloned() {
         if target
             .server_id
@@ -1373,6 +1376,34 @@ mod tests {
         packet.extend_from_slice(&1400u16.to_le_bytes());
         packet.extend_from_slice(payload);
         packet
+    }
+
+    #[test]
+    fn split_info_and_player_accept_an_optional_simple_header_in_either_order() {
+        for prefixed in [false, true] {
+            for first in [0, 1] {
+                let reassemble = |payload: Vec<u8>| {
+                    let mut body = Vec::new();
+                    if prefixed {
+                        body.extend_from_slice(&SIMPLE_RESPONSE_HEADER.to_le_bytes());
+                    }
+                    body.extend_from_slice(&payload);
+                    let (a, b) = body.split_at(body.len() / 2);
+                    let packets = [split_packet(7, 0, a), split_packet(7, 1, b)];
+                    let mut split = None;
+                    assert!(parse_packet(&packets[first], &mut split).unwrap().is_none());
+                    let result = parse_packet(&packets[1 - first], &mut split)
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(result, payload);
+                    result
+                };
+                let info = parse_info_response(&reassemble(sample_info_payload())).unwrap();
+                assert_eq!(info.map, "c12m4_barn");
+                let players = parse_player_response(&reassemble(sample_player_payload())).unwrap();
+                assert_eq!(players[0].name, "Alice");
+            }
+        }
     }
 
     #[tokio::test]
