@@ -1,0 +1,96 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi" xmlns:util="http://schemas.microsoft.com/wix/UtilExtension">
+  <?define UpgradeCode="b9b1a312-4350-54ab-b055-05f7fb118f1a" ?>
+  <!-- Keep the upgrade and executable component GUIDs stable. The product code changes per build. -->
+  <Product Id="*" Name="L4D2 Server Hub" Language="1033" Version="$(var.MsiVersion)"
+           Manufacturer="l4d2serverhub" UpgradeCode="$(var.UpgradeCode)">
+    <Package Id="*" InstallerVersion="500" InstallScope="perMachine" Compressed="yes"/>
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high"/>
+    <!-- An RC and its final release share three numeric MSI fields. A candidate
+         must never replace that final release or install beside another RC. -->
+    <Upgrade Id="$(var.UpgradeCode)">
+      <UpgradeVersion Maximum="$(var.MsiVersion)" IncludeMaximum="no" Property="HUB_OLDER"/>
+      <UpgradeVersion Minimum="$(var.MsiVersion)" IncludeMinimum="yes" OnlyDetect="yes" Property="HUB_SAME_OR_NEWER"/>
+    </Upgrade>
+    <Condition Message="The same or a newer version of L4D2 Server Hub is already installed. To switch builds, exit the app and uninstall the installed version first.">Installed OR NOT HUB_SAME_OR_NEWER</Condition>
+    <!-- An explicit directory takes precedence over the machine-wide install path. -->
+    <Property Id="INSTALLDIR" Secure="yes">
+      <RegistrySearch Id="MachineInstallDir" Root="HKLM" Key="Software\l4d2serverhub\L4D2 Server Hub" Name="InstallDir" Type="raw" Win64="yes"/>
+    </Property>
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLDIR"/>
+    <Icon Id="ProductIcon" SourceFile="$(var.Icon)"/>
+    <Property Id="ARPPRODUCTICON" Value="ProductIcon"/>
+    <Property Id="ARPNOREPAIR" Value="yes" Secure="yes"/>
+    <SetProperty Id="ARPINSTALLLOCATION" Value="[INSTALLDIR]" After="RequireHubExit" Sequence="execute"/>
+    <Property Id="ARPHELPLINK" Value="https://github.com/josexy/l4d2serverhub/issues"/>
+    <UI>
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="InstallDirDlg" Order="2">NOT Installed</Publish>
+      <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="2">1</Publish>
+    </UI>
+    <UIRef Id="WixUI_InstallDir"/>
+
+    <!-- Detect a running hub without sending it a close signal, restarting or killing it. -->
+    <util:CloseApplication Id="RunningHub" Target="l4d2-server-hub.exe" CloseMessage="no"
+                           RebootPrompt="no" Property="HUB_RUNNING"/>
+    <CustomAction Id="RequireHubExit" Error="Exit L4D2 Server Hub from its tray menu before installing, upgrading, or uninstalling. Then try again."/>
+    <InstallUISequence>
+      <AppSearch>NOT INSTALLDIR</AppSearch>
+      <Custom Action="WixCloseApplications" After="CostFinalize">1</Custom>
+      <Custom Action="RequireHubExit" After="WixCloseApplications">HUB_RUNNING AND NOT UPGRADINGPRODUCTCODE</Custom>
+    </InstallUISequence>
+    <InstallExecuteSequence>
+      <AppSearch>NOT INSTALLDIR</AppSearch>
+      <RemoveExistingProducts After="InstallInitialize"/>
+      <Custom Action="WixCloseApplications" After="CostFinalize">1</Custom>
+      <Custom Action="RequireHubExit" After="WixCloseApplications">HUB_RUNNING AND NOT UPGRADINGPRODUCTCODE</Custom>
+    </InstallExecuteSequence>
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLDIR" Name="L4D2 Server Hub">
+          <Component Id="Path" Guid="4360afdd-ec33-5529-b973-2968aa89bc52" Win64="yes">
+            <File Id="Path" Source="$(var.Payload)\l4d2-server-hub.exe" KeyPath="yes" Checksum="yes"/>
+          </Component>
+          <Component Id="License" Guid="*" Win64="yes">
+            <File Id="LicenseFile" Source="$(var.Payload)\LICENSE" KeyPath="yes"/>
+          </Component>
+          <Component Id="Notices" Guid="*" Win64="yes">
+            <File Id="NoticesFile" Source="$(var.Payload)\THIRD-PARTY-NOTICES.txt" KeyPath="yes"/>
+          </Component>
+          <Component Id="RegistryEntries" Guid="*" Win64="yes">
+            <RegistryValue Root="HKLM" Key="Software\l4d2serverhub\L4D2 Server Hub" Name="InstallDir"
+                           Type="string" Value="[INSTALLDIR]" KeyPath="yes"/>
+          </Component>
+        </Directory>
+      </Directory>
+      <!-- Non-advertised shortcuts use their own HKCU key paths (ICE38/ICE43). -->
+      <Directory Id="DesktopFolder">
+        <Component Id="ApplicationShortcutDesktop" Guid="*">
+          <Shortcut Id="LaunchDesktop" Name="L4D2 Server Hub" Target="[INSTALLDIR]l4d2-server-hub.exe" WorkingDirectory="INSTALLDIR" Icon="ProductIcon"/>
+          <RegistryValue Root="HKCU" Key="Software\l4d2serverhub\L4D2 Server Hub" Name="Desktop Shortcut"
+                         Type="integer" Value="1" KeyPath="yes"/>
+        </Component>
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Directory Id="ApplicationProgramsFolder" Name="L4D2 Server Hub">
+          <Component Id="ApplicationShortcut" Guid="*">
+            <Shortcut Id="Launch" Name="L4D2 Server Hub" Target="[INSTALLDIR]l4d2-server-hub.exe" WorkingDirectory="INSTALLDIR" Icon="ProductIcon">
+              <ShortcutProperty Key="System.AppUserModel.ID" Value="com.l4d2serverhub.desktop"/>
+            </Shortcut>
+            <RemoveFolder Id="ApplicationProgramsFolder" On="uninstall"/>
+            <RegistryValue Root="HKCU" Key="Software\l4d2serverhub\L4D2 Server Hub" Name="Start Menu Shortcut"
+                           Type="integer" Value="1" KeyPath="yes"/>
+          </Component>
+        </Directory>
+      </Directory>
+    </Directory>
+    <Feature Id="Application" Title="L4D2 Server Hub" Level="1" Absent="disallow">
+      <ComponentRef Id="Path"/>
+      <ComponentRef Id="License"/>
+      <ComponentRef Id="Notices"/>
+      <ComponentRef Id="RegistryEntries"/>
+      <ComponentRef Id="ApplicationShortcut"/>
+      <ComponentRef Id="ApplicationShortcutDesktop"/>
+    </Feature>
+  </Product>
+</Wix>

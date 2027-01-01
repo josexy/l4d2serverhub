@@ -1,0 +1,24 @@
+[workspace]
+resolver = "3"
+members = ["crates/desktop", "crates/hub-core"]
+
+[workspace.package]
+version = "1.1.0-rc.1"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+repository = "https://github.com/josexy/l4d2serverhub"
+authors = ["josexy"]
+
+[workspace.dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "fs"] }
+chrono = { version = "0.4", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+log = { version = "0.4", features = ["std"] }
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = "debuginfo"

@@ -1,28 +1,27 @@
-name: Release
+name: Native release
 
 on:
   push:
-    tags:
-      - "v*"
+    tags: ["v*"]
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "Release tag, for example v1.0.0"
+        description: Existing release tag matching the workspace version
         required: true
         type: string
       draft:
-        description: "Create the release as a draft"
+        description: Create the release as a draft
         required: true
         default: true
         type: boolean
       prerelease:
-        description: "Mark the release as a prerelease"
+        description: Mark the release as a prerelease (automatic for prerelease tags)
         required: true
         default: false
         type: boolean
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || github.ref_name }}
@@ -33,239 +32,133 @@ env:
   RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || github.ref_name }}
 
 jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    outputs:
+      commit: ${{ steps.checkout.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v6
+        id: checkout
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag_name) || github.sha }}
+          persist-credentials: false
+      - name: Match the tag to Cargo.toml before building
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, tomllib
+          manifest = tomllib.loads(pathlib.Path("Cargo.toml").read_text(encoding="utf-8"))
+          expected = "v" + manifest["workspace"]["package"]["version"]
+          if os.environ["RELEASE_TAG"] != expected:
+              raise SystemExit(f"Release tag must exactly match {expected}")
+          PY
+
   build-release:
-    name: Build ${{ matrix.name }}
+    needs: validate
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: Windows x64
-            os: windows-2022
-            platform: windows
-          - name: macOS universal
-            os: macos-15
-            platform: macos
-          - name: Linux x64
-            os: ubuntu-22.04
-            platform: linux
+          - os: windows-2022
+            platform: Windows-x64
+          - os: macos-15
+            platform: macOS-universal
+          - os: ubuntu-22.04
+            platform: Linux-x64
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v6
+      - uses: actions/checkout@v6
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || github.ref }}
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
+          ref: ${{ needs.validate.outputs.commit }}
+          persist-credentials: false
+      - name: Use rust-toolchain.toml
+        run: rustc -Vv
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v6
         with:
-          node-version: 22
-          cache: npm
+          python-version: "3.12"
 
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-
-      - name: Install Linux system dependencies
-        if: matrix.platform == 'linux'
-        shell: bash
-        run: |
-          set -euxo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential \
-            curl \
-            file \
-            libayatana-appindicator3-dev \
-            libgtk-3-dev \
-            librsvg2-dev \
-            libsqlite3-dev \
-            libssl-dev \
-            libwebkit2gtk-4.1-dev \
-            libxdo-dev \
-            patchelf \
-            pkg-config \
-            rpm \
-            wget
-
-      - name: Add macOS targets
-        if: matrix.platform == 'macos'
-        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Build Windows bundles
-        if: matrix.platform == 'windows'
-        run: npm run tauri build -- --bundles msi --ci
-
-      - name: Build macOS bundles
-        if: matrix.platform == 'macos'
-        env:
-          APPLE_SIGNING_IDENTITY: "-"
-        run: npm run tauri build -- --target universal-apple-darwin --bundles app,dmg --ci
-
-      - name: Build Linux bundles
-        if: matrix.platform == 'linux'
-        run: npm run tauri build -- --bundles appimage,deb,rpm --ci
-
-      - name: Prepare Windows assets
-        if: matrix.platform == 'windows'
+      - name: Build and inspect the MSI and portable ZIP
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $ErrorActionPreference = "Stop"
-
-          $assetPrefix = "L4D2-Server-Hub-$env:RELEASE_TAG-Windows-x64"
-          $assetDir = "release-assets"
-          $portableDir = Join-Path $assetDir "portable"
-
-          New-Item -ItemType Directory -Force -Path $assetDir | Out-Null
-          New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
-
-          $msi = Get-ChildItem "src-tauri/target/release/bundle/msi" -Recurse -Filter "*.msi" | Select-Object -First 1
-          if (-not $msi) {
-            throw "MSI bundle was not generated."
+          if (!(Get-Command candle.exe -ErrorAction SilentlyContinue) -and !$env:WIX) {
+            choco install wixtoolset --version=3.14.1 -y --no-progress
+            if ($LASTEXITCODE) { throw "Could not install WiX 3.14" }
+            $env:WIX = "${env:ProgramFiles(x86)}\WiX Toolset v3.14\"
           }
-          Copy-Item $msi.FullName (Join-Path $assetDir "$assetPrefix.msi")
+          ./scripts/package/windows.ps1
 
-          $exe = Get-ChildItem "src-tauri/target/release" -Filter "*.exe" | Select-Object -First 1
-          if (-not $exe) {
-            throw "Portable executable was not generated."
-          }
-          Copy-Item $exe.FullName (Join-Path $portableDir $exe.Name)
-
-          if (Test-Path "LICENSE") {
-            Copy-Item "LICENSE" (Join-Path $portableDir "LICENSE")
-          }
-
-          Compress-Archive -Path (Join-Path $portableDir "*") -DestinationPath (Join-Path $assetDir "$assetPrefix-Portable.zip") -Force
-          Remove-Item -LiteralPath $portableDir -Recurse -Force
-
-          Get-ChildItem $assetDir -File | ForEach-Object {
-            Write-Host "Prepared asset: $($_.Name)"
-          }
-
-      - name: Prepare macOS assets
-        if: matrix.platform == 'macos'
-        shell: bash
+      - name: Build and inspect the universal DMG and app ZIP
+        if: runner.os == 'macOS'
         run: |
-          set -euo pipefail
+          rustup target add x86_64-apple-darwin aarch64-apple-darwin
+          bash scripts/package/macos.sh
 
-          asset_prefix="L4D2-Server-Hub-${RELEASE_TAG}-macOS-universal"
-          asset_dir="release-assets"
-          macos_bundle_dir="src-tauri/target/universal-apple-darwin/release/bundle/macos"
-          dmg_bundle_dir="src-tauri/target/universal-apple-darwin/release/bundle/dmg"
-
-          mkdir -p "$asset_dir"
-
-          app_path=$(find "$macos_bundle_dir" -maxdepth 1 -name "*.app" -type d | head -1 || true)
-          if [ -z "$app_path" ]; then
-            echo "macOS .app bundle was not generated." >&2
-            exit 1
-          fi
-
-          dmg_path=$(find "$dmg_bundle_dir" -maxdepth 1 -name "*.dmg" -type f | head -1 || true)
-          if [ -z "$dmg_path" ]; then
-            echo "macOS DMG bundle was not generated." >&2
-            exit 1
-          fi
-
-          cp "$dmg_path" "$asset_dir/$asset_prefix.dmg"
-          ditto -c -k --sequesterRsrc --keepParent "$app_path" "$asset_dir/$asset_prefix.zip"
-
-          find "$asset_dir" -maxdepth 1 -type f -print
-
-      - name: Prepare Linux assets
-        if: matrix.platform == 'linux'
-        shell: bash
+      - name: Build and inspect the DEB, RPM and AppImage
+        if: runner.os == 'Linux'
         run: |
-          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config libfontconfig1-dev libfreetype6-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev libegl1 libvulkan1 \
+            curl rpm cpio squashfs-tools desktop-file-utils
+          bash scripts/package/linux/tools.sh
+          python3 scripts/package/linux.py --nfpm target/tools/nfpm --runtime target/tools/runtime-x86_64
+          bash scripts/package/linux/verify.sh
 
-          asset_prefix="L4D2-Server-Hub-${RELEASE_TAG}-Linux-x64"
-          asset_dir="release-assets"
-          bundle_dir="src-tauri/target/release/bundle"
-
-          mkdir -p "$asset_dir"
-
-          appimage=$(find "$bundle_dir" -name "*.AppImage" -type f | head -1 || true)
-          if [ -z "$appimage" ]; then
-            echo "Linux AppImage bundle was not generated." >&2
-            exit 1
-          fi
-          cp "$appimage" "$asset_dir/$asset_prefix.AppImage"
-
-          deb=$(find "$bundle_dir" -name "*.deb" -type f | head -1 || true)
-          if [ -z "$deb" ]; then
-            echo "Linux deb bundle was not generated." >&2
-            exit 1
-          fi
-          cp "$deb" "$asset_dir/$asset_prefix.deb"
-
-          rpm=$(find "$bundle_dir" -name "*.rpm" -type f | head -1 || true)
-          if [ -z "$rpm" ]; then
-            echo "Linux rpm bundle was not generated." >&2
-            exit 1
-          fi
-          cp "$rpm" "$asset_dir/$asset_prefix.rpm"
-
-          find "$asset_dir" -maxdepth 1 -type f -print
-
-      - name: Upload release assets to workflow
-        uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v7
         with:
           name: release-assets-${{ matrix.platform }}
-          path: release-assets/*
+          path: |
+            target/packages/L4D2-Server-Hub-${{ env.RELEASE_TAG }}-${{ matrix.platform }}*
+            target/packages/SHA256SUMS-${{ matrix.platform }}.txt
           if-no-files-found: error
 
-      - name: List generated bundles
-        if: always()
-        shell: bash
-        run: |
-          find src-tauri/target -maxdepth 5 -type f 2>/dev/null || true
-
   publish-release:
-    name: Publish GitHub Release
-    runs-on: ubuntu-22.04
     needs: build-release
+    runs-on: ubuntu-22.04
     permissions:
       contents: write
-
     steps:
-      - name: Download built release assets
-        uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@v8
         with:
           pattern: release-assets-*
           path: release-assets
           merge-multiple: true
-
-      - name: List downloaded release assets
+      - name: Verify all seven packages and three manifests
+        working-directory: release-assets
         shell: bash
         run: |
-          set -euo pipefail
-          ls -la release-assets
-
-      - name: Upload Release Assets
-        uses: softprops/action-gh-release@v3
+          base="L4D2-Server-Hub-$RELEASE_TAG"
+          assets=(*)
+          test "${#assets[@]}" -eq 10
+          verify_packages() {
+            local manifest="SHA256SUMS-$1.txt"
+            shift
+            for file in "$@"; do test -s "$file"; done
+            # Each line has a 64-digit digest, two spaces and the package name.
+            cut -c 67- "$manifest" | diff -u <(printf '%s\n' "$@") -
+            sha256sum --strict --check "$manifest"
+          }
+          verify_packages Windows-x64 "$base"-Windows-x64{.msi,-Portable.zip}
+          verify_packages macOS-universal "$base"-macOS-universal.{dmg,zip}
+          verify_packages Linux-x64 "$base"-Linux-x64.{deb,rpm,AppImage}
+      - uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || github.ref_name }}
-          name: L4D2 Server Hub ${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || github.ref_name }}
-          draft: ${{ github.event_name == 'workflow_dispatch' && inputs.draft || false }}
-          prerelease: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease || false }}
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: L4D2 Server Hub ${{ env.RELEASE_TAG }}
+          draft: ${{ github.event_name == 'workflow_dispatch' && inputs.draft }}
+          prerelease: ${{ inputs.prerelease || contains(env.RELEASE_TAG, '-') }}
           body: |
-            ## L4D2 Server Hub ${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || github.ref_name }}
+            Native L4D2 Server Hub built with Rust, GPUI and GPUI Kit.
 
-            Cross-platform desktop release assets:
+            - Windows x64 includes a machine-wide MSI and a portable ZIP.
+            - macOS universal includes a DMG and an app ZIP, ad-hoc signed without notarization.
+            - Linux x64 includes an AppImage, DEB and RPM.
 
-            - Windows: MSI installer and portable zip
-            - macOS: universal DMG and app zip
-            - Linux x64: AppImage, deb, and rpm
-
-            macOS builds are ad-hoc signed and are not notarized.
+            Verify your download against the matching SHA256SUMS file.
+            Exit the running app, including its tray icon, before upgrading.
           files: release-assets/*
           fail_on_unmatched_files: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1,0 +1,1141 @@
+use crate::{
+    assets::TITLE_ICON,
+    locale::Locale,
+    models::{
+        SavedServerSnapshotQueryTarget as Target, ServerDetails, ServerDetailsDisplayMode,
+        ServerSnapshot,
+    },
+    picker::Picker,
+    session::{JoinStarted, PreferencesChanged, Session, SnapshotChanged, alert, failed_task},
+    table,
+    window::APP_ID,
+};
+use gpui_kit::{
+    App, AppContext, Bounds, ClickEvent, Context, Div, Entity, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Task,
+    TestSupportExt, Window, WindowBounds, WindowOptions,
+    assets::IconName,
+    component::{
+        ActiveTheme, Disableable, Icon, Sizable, TitleBar, WindowExt,
+        button::{Button, ButtonVariants},
+        h_flex,
+        notification::Notification,
+        scroll::ScrollableElement,
+        v_flex,
+    },
+    div, img,
+    prelude::FluentBuilder as _,
+    px, rems, size,
+};
+use hub_core::errors::AppError;
+use std::time::Duration;
+use tokio_util::task::AbortOnDropHandle;
+
+pub(crate) fn target(row: ServerSnapshot) -> Target {
+    Target {
+        address: row.address.clone(),
+        server_id: row.server_id.clone(),
+        fallback_name: Some(row.name.clone()),
+        fallback_snapshot: Some(row),
+    }
+}
+
+pub(crate) fn open(
+    session: &Entity<Session>,
+    target: Target,
+    separate: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let state = session.read(cx);
+    let l = state.locale;
+    if let Err(error) = hub_core::steam_launcher::parse_server_address(&target.address) {
+        window.push_notification(Notification::error(l.error(&error)), cx);
+        return;
+    }
+    let address = target.address.clone();
+    if let Some(handle) = state.details.get(&address) {
+        let Some(handle) = *handle else { return };
+        if handle.update(cx, |_, w, _| w.activate_window()).is_ok() {
+            return;
+        }
+    }
+    if !separate
+        && session.read(cx).settings.server_details_display_mode
+            == ServerDetailsDisplayMode::SidePanel
+    {
+        let detail = cx.new(|cx| Detail::new(session.clone(), target, false, window, cx));
+        window.open_sheet(cx, move |sheet, window, cx| {
+            let title = detail.update(cx, |view, cx| view.title(cx));
+            let owner = detail.downgrade();
+            // Kit 1.2 has no drag resize handle. Grow with wider windows.
+            let rem = window.rem_size();
+            let width = (window.viewport_size().width / 3.).clamp(rem * 24., rem * 32.);
+            sheet
+                .title(title)
+                .size(width)
+                .px_0()
+                .bg(cx.theme().group_box)
+                .child(detail.clone())
+                .on_close(move |_, _, cx| {
+                    let _ = owner.update(cx, |this, _| this.stop());
+                })
+        });
+        return;
+    }
+    let requester = window.window_handle();
+    let generation = session.read(cx).generation;
+    session.update(cx, |state, _| {
+        state.details.insert(address.clone(), None);
+    });
+    let session = session.clone();
+    let owner = session.downgrade();
+    let bounds = Bounds::centered(
+        window.display(cx).map(|d| d.id()),
+        size(px(620.), px(760.)),
+        cx,
+    );
+    let options = WindowOptions {
+        app_id: Some(APP_ID.into()),
+        #[cfg(target_os = "linux")]
+        icon: crate::window::icon(),
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(size(px(480.), px(560.)).min(&bounds.size)),
+        ..TitleBar::window_options()
+    };
+    let opening = gpui_kit::open_window(options, cx, move |window, cx| {
+        cx.new(|cx| Detail::new(session, target, true, window, cx))
+    });
+    cx.spawn(async move |cx| {
+        let result = opening.await;
+        let _ = owner.update(cx, |state, cx| match result {
+            Ok((handle, detail)) => {
+                if generation != state.generation {
+                    detail.update(cx, |view, _| view.stop());
+                    let _ = handle.update(cx, |_, w, _| w.remove_window());
+                    state.details.remove(&address);
+                } else {
+                    state.details.insert(address, Some(handle));
+                }
+            }
+            Err(_) => {
+                state.details.remove(&address);
+                alert(
+                    requester,
+                    Notification::error(
+                        state
+                            .locale
+                            .tr("无法打开详情窗口。", "Could not open the details window."),
+                    ),
+                    cx,
+                );
+            }
+        });
+    })
+    .detach();
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WaitMode {
+    Off,
+    Remind,
+    Join,
+}
+
+/// Only real players count. The missing list of a full server cannot prove a free slot.
+fn available(details: &ServerDetails) -> bool {
+    let row = &details.snapshot;
+    let capacity = row.max_players as usize;
+    capacity > 0
+        && row.last_query_error.is_none()
+        && details.players.len() < capacity
+        && (!details.players.is_empty() || row.players < row.max_players)
+}
+
+struct Detail {
+    session: Entity<Session>,
+    target: Target,
+    data: Option<ServerDetails>,
+    error: Option<AppError>,
+    windowed: bool,
+    active: bool,
+    wait: WaitMode,
+    waiting: Picker<WaitMode>,
+    query: Option<Task<()>>,
+    timer: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Detail {
+    fn new(
+        session: Entity<Session>,
+        target: Target,
+        windowed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let waiting = Picker::new(
+            &[
+                (WaitMode::Off, "无", "None"),
+                (WaitMode::Remind, "提醒", "Remind"),
+                (WaitMode::Join, "自动加入", "Auto join"),
+            ],
+            &WaitMode::Off,
+            session.read(cx).locale,
+            window,
+            cx,
+            |this, mode, w, cx| {
+                this.wait = mode;
+                this.check_slot(w, cx);
+            },
+        );
+        let subscriptions = vec![
+            cx.observe(&session, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&session, window, |this, _, event: &JoinStarted, w, cx| {
+                if this.target.address == event.0 {
+                    this.disarm(w, cx);
+                }
+            }),
+            cx.subscribe_in(
+                &session,
+                window,
+                |this, _, changed: &PreferencesChanged, w, cx| {
+                    if changed.network {
+                        this.stop();
+                        if this.windowed {
+                            w.remove_window();
+                        } else {
+                            w.close_sheet(cx);
+                        }
+                    } else {
+                        this.waiting
+                            .sync(&this.wait, this.session.read(cx).locale, w, cx);
+                        cx.notify();
+                    }
+                },
+            ),
+        ];
+        let mut this = Self {
+            session,
+            target,
+            data: None,
+            error: None,
+            windowed,
+            active: true,
+            wait: WaitMode::Off,
+            waiting,
+            query: None,
+            timer: None,
+            _subscriptions: subscriptions,
+        };
+        if windowed {
+            window.set_window_title(this.window_title());
+        }
+        this.refresh(window, cx);
+        this.timer = Some(cx.spawn_in(window, async |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(10))
+                    .await;
+                if this
+                    .update_in(cx, |this, w, cx| this.refresh(w, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+        this
+    }
+
+    fn stop(&mut self) {
+        self.active = false;
+        self.wait = WaitMode::Off;
+        self.timer.take();
+        self.query.take();
+    }
+
+    fn refresh(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let state = self.session.read(cx);
+        if !self.active || self.query.is_some() || state.importing {
+            return;
+        }
+        let request = self.target.clone();
+        let refresh = state.begin_detail(&request.address);
+        let generation = state.generation;
+        let hub = state.hub.clone();
+        let job = AbortOnDropHandle::new(
+            state
+                .runtime
+                .spawn(async move { hub.details(&request).await }),
+        );
+        self.query = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = job.await.map_err(failed_task).and_then(|r| r);
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.query.take();
+                let state = this.session.read(cx);
+                if !this.active || state.generation != generation || state.importing {
+                    return;
+                }
+                match result {
+                    Ok(details) if details.snapshot.validate_for(&this.target.address).is_ok() => {
+                        let row = details.snapshot.clone();
+                        this.error = None;
+                        let mut next = target(row.clone());
+                        if row.name.trim().is_empty() {
+                            next.fallback_name = this.target.fallback_name.take();
+                        }
+                        this.target = next;
+                        this.data = Some(details);
+                        if this.windowed {
+                            window.set_window_title(this.window_title());
+                        }
+                        this.session
+                            .update(cx, |_, cx| cx.emit(SnapshotChanged(row, refresh)));
+                        this.check_slot(window, cx);
+                    }
+                    outcome => {
+                        let err = outcome.err().unwrap_or_else(|| {
+                            AppError::InvalidAddress("Mismatched response".into())
+                        });
+                        if let Some(mut row) = this.target.matching_snapshot().cloned() {
+                            row.last_query_error = Some(state.locale.error(&err).into());
+                            this.session
+                                .update(cx, |_, cx| cx.emit(SnapshotChanged(row, refresh)));
+                        }
+                        this.error = Some(err);
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn row(&self) -> Option<&ServerSnapshot> {
+        self.data
+            .as_ref()
+            .map(|d| &d.snapshot)
+            .or_else(|| self.target.matching_snapshot())
+    }
+
+    fn window_title(&self) -> &str {
+        self.target
+            .fallback_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or(&self.target.address)
+    }
+
+    fn disarm(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.wait = WaitMode::Off;
+        self.waiting
+            .sync(&self.wait, self.session.read(cx).locale, w, cx);
+        cx.notify();
+    }
+
+    fn join(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.active {
+            return;
+        }
+        self.disarm(window, cx);
+        let row = self.row().cloned();
+        self.session.update(cx, |state, cx| {
+            state.join(self.target.address.clone(), row, window, cx)
+        });
+    }
+
+    fn check_slot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.active
+            || self.error.is_some()
+            || self.query.is_some()
+            || !self.data.as_ref().is_some_and(available)
+        {
+            return;
+        }
+        let state = self.session.read(cx);
+        if state.importing || state.joining.contains(&self.target.address) {
+            return;
+        }
+        match self.wait {
+            WaitMode::Off => {}
+            WaitMode::Remind => {
+                let l = state.locale;
+                crate::platform::show(window, cx);
+                window.request_attention();
+                window.push_notification(
+                    Notification::info(format!(
+                        "{} · {}",
+                        self.target.address,
+                        l.tr("有空位了", "A slot is available")
+                    ))
+                    .id1::<Self>(self.target.address.clone()),
+                    cx,
+                );
+            }
+            WaitMode::Join => self.join(window, cx),
+        }
+    }
+
+    fn title(&self, cx: &Context<Self>) -> Div {
+        let l = self.session.read(cx).locale;
+        let address = &self.target.address;
+        let title = self
+            .row()
+            .map(|r| r.name.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| self.window_title());
+        let show_window = l.tr("在独立窗口中打开…", "Open in a separate window…");
+        h_flex()
+            .min_w_0()
+            .flex_1()
+            .gap_2()
+            .when(self.windowed, |v| v.flex_none().w_full().px_4().py_4())
+            .when(!self.windowed, |v| v.py_2())
+            .child(
+                v_flex()
+                    .min_w_0()
+                    .flex_1()
+                    .gap_1()
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .h_6()
+                            .text_base()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(table::truncated("detail-name".into(), title)),
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .h_5()
+                            .text_sm()
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(cx.theme().muted_foreground)
+                            .child(table::truncated("detail-address".into(), address)),
+                    ),
+            )
+            .when(!self.windowed, |h| {
+                h.child(
+                    Button::new("detach")
+                        .ghost()
+                        .small()
+                        .icon(IconName::ExternalLink)
+                        .accessibility_label(show_window)
+                        .tooltip(show_window)
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            this.stop();
+                            w.close_sheet(cx);
+                            open(&this.session, this.target.clone(), true, w, cx);
+                        })),
+                )
+            })
+    }
+
+    fn actions(&self, cx: &Context<Self>) -> Div {
+        let state = self.session.read(cx);
+        let l = state.locale;
+        let address = self.target.address.clone();
+        let entry = state.library.favorite(&address);
+        let favorite = entry.is_some();
+        let star = if let Some(entry) = entry {
+            let group = state
+                .library
+                .groups
+                .iter()
+                .find(|group| group.id == entry.group_id);
+            let mut label = l.tr("取消收藏", "Remove favorite").to_owned();
+            if let Some(group) = group {
+                label.push_str(" · ");
+                label.push_str(crate::saved::group_name(group, l));
+            }
+            label
+        } else {
+            l.tr("加入收藏", "Add favorite").to_owned()
+        };
+        let last_join = state
+            .library
+            .history
+            .iter()
+            .find(|h| h.address == address)
+            .map(|h| {
+                format!(
+                    "{} {}",
+                    l.tr("上次连接", "Last joined"),
+                    l.date_time(h.connected_at)
+                )
+            });
+        let copy = l.tr("复制地址", "Copy address");
+        let refresh = l.tr("刷新", "Refresh");
+        let busy = state.joining.contains(&address);
+        h_flex()
+            .w_full()
+            .flex_shrink_0()
+            .flex_wrap()
+            .gap_2()
+            .px_4()
+            .pb_4()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(
+                Button::new("detail-join")
+                    .primary()
+                    .small()
+                    .h_7()
+                    .text_size(rems(0.8125))
+                    .icon(IconName::ExternalLink)
+                    .label(l.tr("连接", "Join"))
+                    .when_some(last_join, |b, text| b.tooltip(text))
+                    .disabled(busy || state.importing)
+                    .loading(busy)
+                    .on_click(cx.listener(|this, event: &ClickEvent, w, cx| {
+                        if event.click_count() <= 1 {
+                            this.join(w, cx);
+                        }
+                    })),
+            )
+            .child(
+                Button::new("detail-star")
+                    .secondary()
+                    .label(if favorite {
+                        l.tr("取消收藏", "Remove favorite")
+                    } else {
+                        l.tr("加入收藏", "Add favorite")
+                    })
+                    .small()
+                    .h_7()
+                    .text_size(rems(0.8125))
+                    .icon(if favorite {
+                        IconName::StarFill
+                    } else {
+                        IconName::Star
+                    })
+                    .accessibility_label(star.clone())
+                    .tooltip(star)
+                    .disabled(
+                        state.editing
+                            || state.importing
+                            || state.starring.contains(&self.target.address),
+                    )
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        this.session
+                            .update(cx, |s, cx| s.toggle_target(this.target.clone(), w, cx));
+                    })),
+            )
+            .child(
+                Button::new("copy-address")
+                    .label(copy)
+                    .small()
+                    .h_7()
+                    .text_size(rems(0.8125))
+                    .icon(IconName::Copy)
+                    .accessibility_label(copy)
+                    .tooltip(copy)
+                    .on_click(move |_, w, cx| {
+                        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(address.clone()));
+                        w.push_notification(
+                            Notification::success(l.tr("已复制地址", "Address copied")),
+                            cx,
+                        );
+                    }),
+            )
+            .child(
+                Button::new("detail-refresh")
+                    .label(refresh)
+                    .small()
+                    .h_7()
+                    .text_size(rems(0.8125))
+                    .icon(IconName::RefreshCw)
+                    .tooltip(refresh)
+                    .accessibility_label(refresh)
+                    .disabled(self.query.is_some())
+                    .loading(self.query.is_some())
+                    .on_click(cx.listener(|this, _, w, cx| this.refresh(w, cx))),
+            )
+    }
+
+    fn footer(&self, cx: &App) -> Div {
+        let state = self.session.read(cx);
+        let label = state.locale.tr("自动重试", "Auto retry");
+        let busy = state.importing || state.joining.contains(&self.target.address);
+        h_flex()
+            .w_full()
+            .flex_shrink_0()
+            .justify_between()
+            .gap_3()
+            .p_4()
+            .bg(cx.theme().background)
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
+            .child(
+                div().w(rems(9.)).h_7().child(
+                    self.waiting
+                        .select("waiting", label, busy, cx)
+                        .small()
+                        .h_7(),
+                ),
+            )
+    }
+
+    fn metadata(&self, row: &ServerSnapshot, l: Locale, cx: &App) -> Div {
+        let players = format!(
+            "{}/{} ({} {})",
+            row.players,
+            row.max_players,
+            row.bots,
+            l.tr("个 Bot", if row.bots == 1 { "bot" } else { "bots" })
+        );
+        let ping = row
+            .ping_ms
+            .map_or_else(|| l.tr("未知", "Unknown").into(), |ms| format!("{ms} ms"));
+        let vac = if row.vac_secured {
+            l.tr("已保护", "Secured")
+        } else {
+            l.tr("未保护", "Unsecured")
+        };
+        let query = row
+            .query_port
+            .filter(|p| p.get() != row.port)
+            .map(|port| port.to_string());
+        let fields = [
+            (
+                l.tr("地图", "Map"),
+                Some(if row.map.is_empty() {
+                    "-"
+                } else {
+                    row.map.as_str()
+                }),
+            ),
+            (l.tr("人数", "Players"), Some(players.as_str())),
+            (l.tr("延迟", "Ping"), Some(ping.as_str())),
+            ("VAC", Some(vac)),
+            (l.tr("游戏", "Game"), row.game_description.as_deref()),
+            (l.tr("类型", "Type"), row.server_type.as_deref()),
+            (l.tr("系统", "System"), row.environment.as_deref()),
+            (l.tr("版本", "Version"), row.version.as_deref()),
+            (l.tr("查询端口", "Query port"), query.as_deref()),
+        ];
+        let t = cx.theme();
+        let mut list = v_flex()
+            .gap_1p5()
+            .p_3()
+            .rounded(t.radius * 1.25)
+            .border_1()
+            .border_color(t.border);
+        for (ix, (label, value)) in fields.into_iter().enumerate() {
+            if let Some(value) = value.filter(|v| !v.trim().is_empty()) {
+                list = list.child(
+                    h_flex()
+                        .h_5()
+                        .gap_2()
+                        .child(
+                            div()
+                                .w(rems(5.5))
+                                .flex_shrink_0()
+                                .text_color(t.muted_foreground)
+                                .child(label),
+                        )
+                        .child(
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(table::truncated(format!("detail-field-{ix}"), value)),
+                        ),
+                );
+            }
+        }
+        v_flex()
+            .gap_2()
+            .flex_shrink_0()
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(l.tr("快照", "Snapshot")),
+            )
+            .child(list)
+            .child(
+                h_flex().gap_1().flex_wrap().children(
+                    table::tags(Some(row), &[])
+                        .into_iter()
+                        .map(|tag| table::badge(tag, l, cx)),
+                ),
+            )
+    }
+
+    fn players(&self, l: Locale, cx: &App) -> impl IntoElement {
+        let rows = self
+            .data
+            .as_ref()
+            .map(|data| data.players.as_slice())
+            .unwrap_or_default();
+        let missing = self
+            .data
+            .as_ref()
+            .filter(|data| data.players.is_empty())
+            .map_or(0, |data| data.snapshot.players);
+        let count = rows.len().max(missing.min(255) as usize);
+        let mut list = v_flex().flex_shrink_0().gap_1().child(
+            h_flex()
+                .mb_1()
+                .justify_between()
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format!("{} ({count})", l.tr("玩家", "Players"))),
+                )
+                .child(
+                    Icon::new(if self.query.is_some() {
+                        IconName::LoaderCircle
+                    } else {
+                        IconName::Users
+                    })
+                    .size_4()
+                    .text_color(cx.theme().muted_foreground),
+                ),
+        );
+        if rows.is_empty() && missing == 0 {
+            let message = if self.query.is_some() {
+                l.tr("正在查询…", "Loading…")
+            } else if self.error.is_some() {
+                l.tr("玩家列表不可用", "Player list unavailable")
+            } else {
+                l.tr("暂无玩家数据。", "No player data is currently available.")
+            };
+            return list.child(div().text_color(cx.theme().muted_foreground).child(message));
+        }
+        // Placeholder names are display-only and must not participate in slot checks.
+        if missing > 0 {
+            list = list.child(
+                div()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(l.tr("服务器未返回玩家名称", "Player names unavailable")),
+            );
+        }
+        list = list.child(
+            h_flex()
+                .gap_2()
+                .px_2()
+                .text_color(cx.theme().muted_foreground)
+                .text_xs()
+                .child(div().flex_1().child(l.tr("玩家", "Player")))
+                .child(div().w_16().text_right().child(l.tr("分数", "Score")))
+                .child(div().w(rems(4.5)).text_right().child(l.tr("时长", "Time"))),
+        );
+        for i in 0..count {
+            let (name, score, duration) = if let Some(player) = rows.get(i) {
+                (
+                    player.name.clone(),
+                    player.score.to_string(),
+                    if player.duration_formatted.is_empty() {
+                        crate::models::format_player_duration(player.duration_sec as f64)
+                    } else {
+                        player.duration_formatted.clone()
+                    },
+                )
+            } else {
+                (
+                    format!("{} {}", l.tr("玩家", "Player"), i + 1),
+                    "—".into(),
+                    "—".into(),
+                )
+            };
+            list = list.child(
+                h_flex()
+                    .gap_2()
+                    .border_1()
+                    .rounded(cx.theme().radius)
+                    .bg(cx.theme().group_box)
+                    .border_color(cx.theme().border)
+                    .px_2()
+                    .h(rems(2.125))
+                    .flex_shrink_0()
+                    .child(table::truncated(format!("player-{i}"), &name))
+                    .child(
+                        div()
+                            .text_right()
+                            .w_16()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(score),
+                    )
+                    .child(
+                        div()
+                            .text_right()
+                            .w(rems(4.5))
+                            .text_color(cx.theme().muted_foreground)
+                            .child(duration),
+                    ),
+            );
+        }
+        list
+    }
+}
+
+impl Render for Detail {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let l = self.session.read(cx).locale;
+        let error = self
+            .error
+            .as_ref()
+            .map(|err| l.error(err).to_owned())
+            .or_else(|| self.row().and_then(|row| table::snapshot_error(row, l)));
+        let content = v_flex()
+            .w_full()
+            .p_4()
+            .gap_5()
+            .when_some(error, |view, message| {
+                view.child(
+                    div()
+                        .id("detail-error")
+                        .test_support()
+                        .role(gpui_kit::Role::Alert)
+                        .aria_label(message.clone())
+                        .text_color(cx.theme().danger)
+                        .child(message),
+                )
+            })
+            .when_some(self.row(), |view, row| {
+                view.child(self.metadata(row, l, cx))
+            })
+            .child(self.players(l, cx));
+        v_flex()
+            .size_full()
+            // The Kit sheet wraps its children in a scrollable column. Fill its
+            // viewport and scroll just the snapshot and player list.
+            .when(!self.windowed, |v| v.absolute().inset_0())
+            .min_h_0()
+            .bg(cx.theme().group_box)
+            .text_color(cx.theme().foreground)
+            .text_sm()
+            .when(self.windowed, |view| {
+                let title = self.window_title().to_owned();
+                view.child(
+                    TitleBar::new().child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_2()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(img(TITLE_ICON).size_4().flex_shrink_0())
+                            .child(
+                                div()
+                                    .id("detail-caption")
+                                    .test_support()
+                                    .role(gpui_kit::Role::Heading)
+                                    .aria_label(title.clone())
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(title),
+                            ),
+                    ),
+                )
+                .child(self.title(cx))
+            })
+            .child(self.actions(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(content)
+                    .overflow_y_scrollbar(),
+            )
+            .child(self.footer(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        sandbox,
+        test_support::{until, view},
+    };
+    use gpui_kit::{TestAppContext, test::TestWindowExt};
+
+    #[test]
+    fn slot_check_uses_real_players_and_never_assumes_an_unreported_full_server_is_open() {
+        let mut details = sandbox::rows(2).pop().unwrap();
+        assert!(available(&details));
+        details.snapshot.last_query_error = Some("offline".into());
+        assert!(!available(&details));
+        details.snapshot.last_query_error = None;
+        details.snapshot.max_players = 0;
+        assert!(!available(&details));
+        details.snapshot.max_players = 5;
+        assert!(!available(&details));
+        details.players.pop();
+        assert!(available(&details)); // The player list confirms a free slot.
+        details.players.clear();
+        assert!(!available(&details)); // An empty roster cannot override a full snapshot.
+        details.snapshot.players = 4;
+        assert!(available(&details)); // Four painted placeholders are not a real roster.
+    }
+
+    #[gpui_kit::test]
+    async fn detached_caption_and_system_title_follow_the_server_name(cx: &mut TestAppContext) {
+        use crate::test_support::frame;
+        use gpui_kit::VisualTestContext;
+        let (rt, handle, detail, _) = view(cx, |s, w, cx| {
+            let mut request = target(sandbox::sample(6));
+            request.fallback_name = Some("  Favorite  ".into());
+            Detail::new(s, request, true, w, cx)
+        })
+        .await;
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        cx.simulate_window_resize(handle, size(px(480.), px(560.)));
+        for expected in ["Favorite".to_owned(), sandbox::sample(6).name] {
+            assert_eq!(visual.window_title().as_deref(), Some(expected.as_str()));
+            frame(cx, handle, |w, _| {
+                let caption = w.find("detail-caption");
+                assert_eq!(caption.label(), Some(expected.as_str()));
+                #[cfg(windows)]
+                assert!(caption.bounds().right() <= w.find("minimize").bounds().left());
+            });
+            until(&rt, cx, |cx| detail.read(cx).data.is_some());
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn snapshot_error_and_localized_default_star_yield_to_a_new_error(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::test_support::{click, frame};
+        let (rt, handle, detail, session) = view(cx, |s, w, cx| {
+            s.update(cx, |state, _| state.locale = Locale::Zh);
+            let mut request = target(sandbox::sample(11));
+            request.fallback_name = Some("   ".into());
+            Detail::new(s, request, true, w, cx)
+        })
+        .await;
+        let mut visual = gpui_kit::VisualTestContext::from_window(handle, cx);
+        assert_eq!(visual.window_title(), Some(sandbox::sample(11).address));
+        until(&rt, cx, |cx| detail.read(cx).data.is_some());
+        frame(cx, handle, |w, _| {
+            assert_eq!(w.find("detail-error").label(), Some("查询失败 · Timeout"));
+        });
+        click(cx, handle, "detail-star");
+        click(cx, handle, "save-entry");
+        until(&rt, cx, |cx| !session.read(cx).library.favorites.is_empty());
+        frame(cx, handle, |w, cx| {
+            assert_eq!(w.find("detail-star").label(), Some("取消收藏 · 默认分组"));
+            detail.update(cx, |d, cx| {
+                d.error = Some(AppError::NetworkTimeout);
+                cx.notify();
+            });
+        });
+        frame(cx, handle, |w, _| {
+            assert_eq!(
+                w.find("detail-error").label(),
+                Some(Locale::Zh.error(&AppError::NetworkTimeout))
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    async fn manual_and_automatic_join_share_one_gate_and_timer_cannot_rejoin(
+        cx: &mut TestAppContext,
+    ) {
+        let (runtime, handle, detail, session) = view(cx, |session, w, cx| {
+            Detail::new(session, target(sandbox::sample(0)), true, w, cx)
+        })
+        .await;
+        until(&runtime, cx, |cx| detail.read(cx).data.is_some());
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            detail.update(cx, |d, cx| {
+                d.wait = WaitMode::Join;
+                d.check_slot(w, cx);
+                d.join(w, cx);
+                assert!(d.wait == WaitMode::Off);
+                assert_eq!(d.session.read(cx).joining.len(), 1);
+            });
+        })
+        .unwrap();
+        until(&runtime, cx, |cx| {
+            !session.read(cx).library.history.is_empty()
+        });
+        cx.executor().advance_clock(Duration::from_secs(11));
+        until(&runtime, cx, |cx| detail.read(cx).query.is_none());
+        cx.update(|cx| {
+            let state = session.read(cx);
+            assert_eq!(state.dispatches, 1);
+            assert_eq!(state.library.history[0].address, "127.0.0.1:27015");
+            assert_eq!(state.library.history[0].connection_count, 1);
+            assert_eq!(
+                state.library.history[0]
+                    .last_snapshot
+                    .as_ref()
+                    .unwrap()
+                    .query_port
+                    .unwrap()
+                    .get(),
+                27016
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    async fn reminder_activates_only_its_owner_and_turning_it_off_stops_focus_changes(
+        cx: &mut TestAppContext,
+    ) {
+        let (runtime, handle, detail, session) = view(cx, |s, w, cx| {
+            Detail::new(s, target(sandbox::sample(1)), true, w, cx)
+        })
+        .await;
+        until(&runtime, cx, |cx| detail.read(cx).data.is_some());
+        let other = sandbox::sample(3);
+        let address = other.address.clone();
+        cx.update_window(handle, |_, w, cx| {
+            open(&session, target(other), true, w, cx)
+        })
+        .unwrap();
+        until(&runtime, cx, |cx| {
+            session.read(cx).details[&address].is_some()
+        });
+        let second = cx.update(|cx| session.read(cx).details[&address].unwrap());
+        let activate_second = |cx: &mut TestAppContext| {
+            cx.update_window(second, |_, w, _| w.activate_window())
+                .unwrap();
+            cx.run_until_parked();
+            cx.update(|cx| assert_eq!(cx.active_window().unwrap().window_id(), second.window_id()));
+        };
+        activate_second(cx);
+        crate::test_support::choose(cx, handle, "waiting", "down");
+        cx.update(|cx| {
+            assert!(detail.read(cx).wait == WaitMode::Remind);
+            assert_eq!(cx.active_window().unwrap().window_id(), handle.window_id());
+        });
+        crate::test_support::choose(cx, handle, "waiting", "up");
+        cx.update(|cx| assert!(detail.read(cx).wait == WaitMode::Off));
+        activate_second(cx);
+        cx.executor().advance_clock(Duration::from_secs(11));
+        until(&runtime, cx, |cx| detail.read(cx).query.is_none());
+        cx.update(|cx| {
+            assert_eq!(cx.active_window().unwrap().window_id(), second.window_id());
+            assert!(session.read(cx).library.history.is_empty());
+            assert_eq!(session.read(cx).dispatches, 0);
+        });
+    }
+
+    #[gpui_kit::test]
+    async fn sheet_preserves_window_controls_and_dismisses_only_below_the_bar(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::test_support::frame;
+        use gpui_kit::{VisualTestContext, point};
+
+        let (_rt, handle, _, session) = view(cx, crate::shell::Shell::new).await;
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        for escape in [true, false] {
+            frame(cx, handle, |w, cx| {
+                open(&session, target(sandbox::sample(1)), false, w, cx);
+            });
+            frame(cx, handle, |w, cx| {
+                let bar = w.find("title-bar").bounds();
+                let sheet = w.find("sheet-content").bounds();
+                assert_eq!(bar.size.height, gpui_kit::component::TITLE_BAR_HEIGHT);
+                assert!(sheet.top() >= bar.bottom());
+                assert!(sheet.size.width > px(384.));
+                #[cfg(windows)]
+                for id in ["minimize", "maximize", "close"] {
+                    use gpui_kit::{InputEvent, MouseButton, MouseDownEvent};
+                    let position = w.within("title-bar").find(id).bounds().center();
+                    assert!(bar.contains(&position));
+                    // Kit prevents the default drag only when a caption button takes the press.
+                    let result = w.dispatch_event(
+                        MouseDownEvent {
+                            button: MouseButton::Left,
+                            position,
+                            click_count: 1,
+                            modifiers: Default::default(),
+                            first_mouse: false,
+                        }
+                        .to_platform_input(),
+                        cx,
+                    );
+                    assert!(
+                        result.default_prevented && result.propagate,
+                        "{id} was occluded"
+                    );
+                }
+                w.click("title-bar", cx);
+                assert!(w.has_active_sheet(cx));
+                if escape {
+                    w.press("escape", cx);
+                }
+            });
+            if !escape {
+                visual.simulate_click(point(px(150.), px(110.)), Default::default());
+            }
+            frame(cx, handle, |w, cx| assert!(!w.has_active_sheet(cx)));
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn narrow_sheet_keeps_actions_and_retry_visible_while_scrolling(cx: &mut TestAppContext) {
+        use crate::test_support::{choose, frame, scroll_down};
+
+        let (runtime, handle, _, session) = view(cx, crate::shell::Shell::new).await;
+        cx.simulate_window_resize(handle, size(px(900.), px(620.)));
+        frame(cx, handle, |w, cx| {
+            open(&session, target(sandbox::sample(1)), false, w, cx)
+        });
+        let mut fixed = None;
+        frame(cx, handle, |w, _| {
+            let sheet = w.find("sheet-content").bounds();
+            assert_eq!(sheet.size.width, px(384.));
+            let retry = w.find("waiting").bounds();
+            assert!(retry.bottom() <= w.viewport_size().height);
+            fixed = Some((retry, w.find("detail-join").bounds()));
+        });
+        scroll_down(cx, handle, "detail-field-3");
+        frame(cx, handle, |w, _| {
+            assert_eq!(
+                fixed,
+                Some((w.find("waiting").bounds(), w.find("detail-join").bounds()))
+            );
+        });
+        choose(cx, handle, "waiting", "down down");
+        until(&runtime, cx, |cx| session.read(cx).dispatches == 1);
+        frame(cx, handle, |w, cx| {
+            let off = session.read(cx).locale.tr("无", "None");
+            assert_eq!(w.find("waiting").value(), Some(off));
+        });
+    }
+
+    #[gpui_kit::test]
+    async fn cancelled_refresh_and_source_change_disarm_the_detail(cx: &mut TestAppContext) {
+        let (runtime, handle, detail, session) = view(cx, |session, w, cx| {
+            Detail::new(session, target(sandbox::sample(2)), true, w, cx)
+        })
+        .await;
+        until(&runtime, cx, |cx| detail.read(cx).data.is_some());
+        cx.update_window(handle, |_, w, cx| {
+            detail.update(cx, |d, cx| {
+                d.refresh(w, cx);
+                d.wait = WaitMode::Join;
+                d.refresh(w, cx);
+                assert!(d.query.is_some());
+            });
+            session.update(cx, |s, cx| {
+                let mut next = s.settings.clone();
+                next.server_list_source = crate::models::ServerListSource::Steam;
+                s.sync_settings(next, false, false, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_secs(21));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let detail = detail.read(cx);
+            assert!(!detail.active && detail.wait == WaitMode::Off);
+            assert!(detail.query.is_none() && detail.timer.is_none());
+            assert_eq!(session.read(cx).dispatches, 0);
+            assert!(cx.windows().is_empty());
+        });
+    }
+}

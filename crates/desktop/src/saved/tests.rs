@@ -1,0 +1,554 @@
+use super::*;
+use crate::{
+    models::{FavoriteInput, HistoryRecord},
+    sandbox,
+    test_support::{click, fill, frame, until, view},
+};
+use gpui_kit::{TestAppContext, component::WindowExt, test::TestWindowExt};
+use hub_core::{favorites_store, history_store};
+
+#[test]
+fn history_groups_by_server_and_keeps_recent_endpoint_when_its_snapshot_is_missing() {
+    let record = |ix, count| {
+        let snap = sandbox::sample(ix);
+        HistoryRecord {
+            id: ix.to_string(),
+            server_id: Some("shared".into()),
+            address: snap.address.clone(),
+            last_snapshot: (ix != 0).then_some(snap),
+            server_name: "Hub".into(),
+            map: "swamp".into(),
+            players: 3,
+            max_players: 8,
+            connected_at: chrono::Utc::now(),
+            connection_count: count,
+        }
+    };
+    let rows = rows::history(&[record(0, 5), record(1, 2)]);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].count, 7);
+    assert_eq!(rows[0].records.len(), 2);
+    assert_eq!(rows[0].target.address, "127.0.0.1:27015");
+    assert!(rows[0].snapshot().is_none());
+    assert_eq!(rows[0].players(), Some((3, 8)));
+}
+
+#[gpui_kit::test]
+async fn star_picker_can_create_and_select_a_group_before_saving(cx: &mut TestAppContext) {
+    let (rt, handle, _, session) =
+        view(cx, |s, w, cx| Saved::new(SavedList::Favorites, s, w, cx)).await;
+    frame(cx, handle, |w, cx| {
+        pick_group(&session, detail::target(sandbox::sample(1)), w, cx);
+    });
+    click(cx, handle, "new-group");
+    fill(cx, handle, "entry-name", "好友服");
+    click(cx, handle, "create-inline-group");
+    until(&rt, cx, |cx| session.read(cx).library.groups.len() == 2);
+    frame(cx, handle, |w, cx| {
+        assert!(w.has_active_dialog(cx));
+        assert!(session.read(cx).library.favorites.is_empty());
+        assert_eq!(w.find("entry-group").value(), Some("好友服"));
+    });
+    click(cx, handle, "save-entry");
+    until(&rt, cx, |cx| session.read(cx).library.favorites.len() == 1);
+    cx.update(|cx| {
+        let library = &session.read(cx).library;
+        assert_eq!(library.groups[1].id, library.favorites[0].group_id);
+    });
+}
+
+#[gpui_kit::test]
+async fn group_edit_duplicate_and_confirmed_removal_use_real_dialogs(cx: &mut TestAppContext) {
+    let (rt, handle, saved, session) =
+        view(cx, |s, w, cx| Saved::new(SavedList::Favorites, s, w, cx)).await;
+    click(cx, handle, "create-group");
+    fill(cx, handle, "entry-name", "战役小队");
+    click(cx, handle, "save-entry");
+    until(&rt, cx, |cx| session.read(cx).library.groups.len() == 2);
+    let group = cx.update(|cx| saved.read(cx).group.clone());
+    assert_ne!(group, "default");
+    crate::test_support::choose(cx, handle, "group-menu", "down");
+    fill(cx, handle, "entry-name", "常用");
+    click(cx, handle, "save-entry");
+    until(&rt, cx, |cx| {
+        session.read(cx).library.groups[1].name == "常用"
+    });
+    click(cx, handle, "add-entry");
+    fill(cx, handle, "entry-address", "127.0.0.1:0");
+    click(cx, handle, "save-entry");
+    frame(cx, handle, |w, cx| assert!(w.has_active_dialog(cx)));
+    fill(cx, handle, "entry-address", "127.0.0.1:27015");
+    crate::test_support::choose(cx, handle, "entry-mode", "down");
+    fill(cx, handle, "entry-tags", "测试, 常用");
+    click(cx, handle, "save-entry");
+    until(&rt, cx, |cx| session.read(cx).library.favorites.len() == 1);
+    let id = cx.update(|cx| {
+        let entry = &session.read(cx).library.favorites[0];
+        assert_eq!(entry.tags, ["测试", "常用"]);
+        entry.id.clone()
+    });
+    click(cx, handle, format!("saved-edit-{id}"));
+    fill(cx, handle, "entry-name", "新名称");
+    click(cx, handle, "save-entry");
+    until(&rt, cx, |cx| {
+        session.read(cx).library.favorites[0].custom_name.as_deref() == Some("新名称")
+    });
+    click(cx, handle, "add-entry");
+    fill(cx, handle, "entry-address", "127.0.0.1:27015");
+    click(cx, handle, "save-entry");
+    frame(cx, handle, |w, cx| {
+        assert!(!session.read(cx).editing);
+        assert!(w.has_active_dialog(cx));
+        w.press("escape", cx);
+    });
+    click(cx, handle, "delete-group");
+    frame(cx, handle, |w, cx| w.press("escape", cx));
+    cx.update(|cx| assert_eq!(session.read(cx).library.favorites.len(), 1));
+    click(cx, handle, "delete-group");
+    click(cx, handle, "save-entry");
+    until(&rt, cx, |cx| session.read(cx).library.favorites.is_empty());
+    cx.update(|cx| assert_eq!(saved.read(cx).group, "default"));
+}
+
+#[gpui_kit::test]
+async fn selection_is_page_local_but_refresh_includes_the_whole_group(cx: &mut TestAppContext) {
+    let (rt, handle, saved, session) =
+        view(cx, |s, w, cx| Saved::new(SavedList::Favorites, s, w, cx)).await;
+    let hub = cx.update(|cx| session.read(cx).hub.clone());
+    rt.block_on(async {
+        for ix in 0..55 {
+            favorites_store::add_favorite(
+                hub.pool(),
+                FavoriteInput {
+                    address: sandbox::sample(ix).address,
+                    server_id: None,
+                    group_id: "default".into(),
+                    custom_name: None,
+                    notes: String::new(),
+                    tags: vec![],
+                },
+            )
+            .await
+            .unwrap();
+        }
+    });
+    cx.update(|cx| session.update(cx, |s, cx| s.reload(handle, cx)));
+    until(&rt, cx, |cx| saved.read(cx).rows.len() == 55);
+    click(cx, handle, "select-page");
+    cx.update(|cx| assert_eq!(saved.read(cx).selected(cx).len(), 50));
+    click(cx, handle, "next");
+    cx.update(|cx| {
+        assert_eq!(saved.read(cx).page, 2);
+        assert!(saved.read(cx).selected(cx).is_empty());
+    });
+    click(cx, handle, "select-page");
+    cx.update(|cx| assert_eq!(saved.read(cx).selected(cx).len(), 5));
+    cx.update(|cx| assert_eq!(saved.read(cx).batch.as_ref().unwrap().total, 55));
+    click(cx, handle, "cancel-refresh");
+    cx.update(|cx| assert!(saved.read(cx).batch.is_none()));
+    click(cx, handle, "find-saved");
+    fill(cx, handle, "saved-search", "27015");
+    click(cx, handle, "refresh-saved");
+    until(&rt, cx, |cx| {
+        let s = session.read(cx);
+        s.library
+            .favorites
+            .iter()
+            .all(|r| r.last_snapshot.is_some())
+    });
+    cx.update(|cx| {
+        assert_eq!(saved.read(cx).rows.len(), 1);
+        assert!(saved.read(cx).selected(cx).is_empty());
+        assert_eq!(session.read(cx).library.favorites.len(), 55);
+    });
+}
+
+#[gpui_kit::test]
+async fn history_reconnect_refresh_cancel_and_clear_preserve_counts(cx: &mut TestAppContext) {
+    let (rt, handle, saved, session) =
+        view(cx, |s, w, cx| Saved::new(SavedList::History, s, w, cx)).await;
+    let hub = cx.update(|cx| session.read(cx).hub.clone());
+    let record = rt
+        .block_on(history_store::add_history(hub.pool(), &sandbox::sample(5)))
+        .unwrap();
+    cx.update(|cx| session.update(cx, |s, cx| s.reload(handle, cx)));
+    until(&rt, cx, |cx| saved.read(cx).rows.len() == 1);
+    click(cx, handle, format!("saved-join-{}", record.id));
+    until(&rt, cx, |cx| saved.read(cx).rows[0].count == 2);
+    click(cx, handle, "refresh-saved");
+    until(&rt, cx, |cx| {
+        saved.read(cx).batch.is_none() && session.read(cx).reload.is_none()
+    });
+    cx.update(|cx| assert_eq!(saved.read(cx).rows[0].count, 2));
+    click(cx, handle, "clear-history");
+    frame(cx, handle, |w, cx| w.press("escape", cx));
+    cx.update(|cx| assert_eq!(saved.read(cx).rows.len(), 1));
+    click(cx, handle, "clear-history");
+    click(cx, handle, "save-entry");
+    until(&rt, cx, |cx| saved.read(cx).rows.is_empty());
+    assert!(
+        rt.block_on(history_store::list_history(hub.pool()))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[gpui_kit::test]
+async fn missing_snapshot_is_resolved_before_join_and_cleanup_rechecks_the_entire_group(
+    cx: &mut TestAppContext,
+) {
+    let (rt, handle, saved, session) =
+        view(cx, |s, w, cx| Saved::new(SavedList::Favorites, s, w, cx)).await;
+    let hub = cx.update(|cx| session.read(cx).hub.clone());
+    let id = rt.block_on(async {
+        let add = |address| {
+            favorites_store::add_favorite(
+                hub.pool(),
+                FavoriteInput {
+                    address,
+                    server_id: None,
+                    group_id: "default".into(),
+                    custom_name: None,
+                    notes: String::new(),
+                    tags: vec![],
+                },
+            )
+        };
+        let valid = add(sandbox::sample(2).address).await.unwrap();
+        add("127.0.0.1:30555".into()).await.unwrap();
+        valid.id
+    });
+    cx.update(|cx| session.update(cx, |s, cx| s.reload(handle, cx)));
+    until(&rt, cx, |cx| saved.read(cx).rows.len() == 2);
+    click(cx, handle, format!("saved-join-{id}"));
+    until(&rt, cx, |cx| !session.read(cx).library.history.is_empty());
+    assert_eq!(cx.update(|cx| session.read(cx).dispatches), 1);
+    click(cx, handle, "clear-errors");
+    until(&rt, cx, |cx| {
+        saved.read(cx).batch.is_none() && session.read(cx).reload.is_none()
+    });
+    frame(cx, handle, |w, cx| {
+        assert!(w.has_active_dialog(cx));
+        assert_eq!(session.read(cx).library.favorites.len(), 2);
+        w.press("escape", cx);
+    });
+    click(cx, handle, "clear-errors");
+    until(&rt, cx, |cx| {
+        saved.read(cx).batch.is_none() && session.read(cx).reload.is_none()
+    });
+    click(cx, handle, "save-entry");
+    until(&rt, cx, |cx| session.read(cx).library.favorites.len() == 1);
+    assert_eq!(
+        cx.update(|cx| session.read(cx).library.favorites[0].id.clone()),
+        id
+    );
+}
+
+#[gpui_kit::test]
+async fn clearing_history_preserves_a_new_connection_made_while_confirming(
+    cx: &mut TestAppContext,
+) {
+    let (rt, handle, saved, session) =
+        view(cx, |s, w, cx| Saved::new(SavedList::History, s, w, cx)).await;
+    let hub = cx.update(|cx| session.read(cx).hub.clone());
+    rt.block_on(history_store::add_history(hub.pool(), &sandbox::sample(0)))
+        .unwrap();
+    cx.update(|cx| session.update(cx, |s, cx| s.reload(handle, cx)));
+    until(&rt, cx, |cx| saved.read(cx).rows.len() == 1);
+    click(cx, handle, "clear-history");
+    let newest = sandbox::sample(1);
+    frame(cx, handle, |w, cx| {
+        session.update(cx, |s, cx| {
+            s.join(newest.address.clone(), Some(newest.clone()), w, cx)
+        });
+    });
+    until(&rt, cx, |cx| saved.read(cx).rows.len() == 2);
+    click(cx, handle, "save-entry");
+    until(&rt, cx, |cx| saved.read(cx).rows.len() == 1);
+    let rows = rt
+        .block_on(history_store::list_history(hub.pool()))
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].address, newest.address);
+}
+
+fn favorite_input(ix: usize) -> FavoriteInput {
+    FavoriteInput {
+        address: sandbox::sample(ix).address,
+        server_id: None,
+        group_id: "default".into(),
+        custom_name: None,
+        notes: String::new(),
+        tags: vec![],
+    }
+}
+
+fn assert_dialog_contains(w: &mut Window, cx: &mut App, zh: &str, en: &str) {
+    assert!(w.has_active_dialog(cx));
+    let text = gpui_kit::base::test_support::texts(w);
+    assert!(
+        text.iter()
+            .any(|row| row.visible() && (row.text().contains(zh) || row.text().contains(en))),
+        "expected {zh} or {en}, got {:?}",
+        text.iter().map(|row| row.text()).collect::<Vec<_>>()
+    );
+}
+
+#[gpui_kit::test]
+async fn detail_timer_preserves_open_deletion_and_direct_unstar(cx: &mut TestAppContext) {
+    use std::time::Duration;
+    let (rt, handle, saved, session) =
+        view(cx, |s, w, cx| Saved::new(SavedList::Favorites, s, w, cx)).await;
+    let hub = cx.update(|cx| session.read(cx).hub.clone());
+    let favorite = rt
+        .block_on(favorites_store::add_favorite(hub.pool(), favorite_input(1)))
+        .unwrap();
+    cx.update(|cx| session.update(cx, |s, cx| s.reload(handle, cx)));
+    until(&rt, cx, |cx| saved.read(cx).rows.len() == 1);
+    frame(cx, handle, |w, cx| {
+        detail::open(&session, (&favorite).into(), true, w, cx)
+    });
+    until(&rt, cx, |cx| saved.read(cx).rows[0].snapshot().is_some());
+    let inspector = cx.update(|cx| session.read(cx).details[&favorite.address].unwrap());
+    click(cx, handle, format!("saved-delete-{}", favorite.id));
+    let mut interim = sandbox::sample(1);
+    interim.name = "Interim".into();
+    rt.block_on(favorites_store::update_favorite_snapshot(
+        hub.pool(),
+        favorite.id.clone(),
+        &interim,
+    ))
+    .unwrap();
+    cx.update(|cx| session.update(cx, |s, cx| s.reload(handle, cx)));
+    until(&rt, cx, |cx| saved.read(cx).rows[0].name() == "Interim");
+    cx.executor().advance_clock(Duration::from_secs(11));
+    until(&rt, cx, |cx| {
+        saved.read(cx).rows[0].name() == sandbox::sample(1).name
+    });
+    frame(cx, handle, |w, cx| {
+        assert!(w.has_active_dialog(cx));
+        assert_eq!(
+            session.read(cx).library.favorites[0].updated_at,
+            favorite.updated_at
+        );
+    });
+    click(cx, handle, "save-entry");
+    until(&rt, cx, |cx| saved.read(cx).rows.is_empty());
+
+    // Re-add while the same detail window stays open. Write back a snapshot
+    // before the session reloads to exercise direct unstar with the old copy.
+    let second = rt
+        .block_on(favorites_store::add_favorite(hub.pool(), favorite_input(1)))
+        .unwrap();
+    cx.update(|cx| session.update(cx, |s, cx| s.reload(handle, cx)));
+    until(&rt, cx, |cx| saved.read(cx).rows.len() == 1);
+    rt.block_on(favorites_store::update_favorite_snapshot(
+        hub.pool(),
+        second.id,
+        &interim,
+    ))
+    .unwrap();
+    click(cx, inspector, "detail-star");
+    until(&rt, cx, |cx| saved.read(cx).rows.is_empty());
+    assert!(
+        rt.block_on(favorites_store::list_favorites(hub.pool()))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[gpui_kit::test]
+async fn old_delete_dialog_refuses_a_renamed_favorite(cx: &mut TestAppContext) {
+    let (rt, handle, saved, session) =
+        view(cx, |s, w, cx| Saved::new(SavedList::Favorites, s, w, cx)).await;
+    let hub = cx.update(|cx| session.read(cx).hub.clone());
+    let favorite = rt
+        .block_on(favorites_store::add_favorite(hub.pool(), favorite_input(1)))
+        .unwrap();
+    cx.update(|cx| session.update(cx, |s, cx| s.reload(handle, cx)));
+    until(&rt, cx, |cx| saved.read(cx).rows.len() == 1);
+    click(cx, handle, format!("saved-delete-{}", favorite.id));
+    let mut input = favorite_input(1);
+    input.custom_name = Some("edited".into());
+    rt.block_on(favorites_store::update_favorite(
+        hub.pool(),
+        favorite.id,
+        input,
+    ))
+    .unwrap();
+    click(cx, handle, "save-entry");
+    until(&rt, cx, |cx| {
+        !session.read(cx).editing && session.read(cx).reload.is_none()
+    });
+    frame(cx, handle, |w, cx| {
+        assert_dialog_contains(w, cx, "记录已变更", "Records changed");
+        assert_eq!(saved.read(cx).rows[0].name(), "edited");
+        w.press("escape", cx);
+    });
+}
+
+#[gpui_kit::test]
+async fn filtered_cleanup_counts_the_group_and_rejects_recovered_entries(cx: &mut TestAppContext) {
+    let (rt, handle, saved, session) =
+        view(cx, |s, w, cx| Saved::new(SavedList::Favorites, s, w, cx)).await;
+    let hub = cx.update(|cx| session.read(cx).hub.clone());
+    let missing = rt.block_on(async {
+        favorites_store::add_favorite(hub.pool(), favorite_input(1))
+            .await
+            .unwrap();
+        favorites_store::add_favorite(hub.pool(), favorite_input(200))
+            .await
+            .unwrap()
+    });
+    cx.update(|cx| session.update(cx, |s, cx| s.reload(handle, cx)));
+    until(&rt, cx, |cx| saved.read(cx).rows.len() == 2);
+    click(cx, handle, "refresh-saved");
+    until(&rt, cx, |cx| {
+        saved.read(cx).batch.is_none() && session.read(cx).reload.is_none()
+    });
+    click(cx, handle, "find-saved");
+    fill(cx, handle, "saved-search", "27016");
+    frame(cx, handle, |w, cx| {
+        assert_eq!(saved.read(cx).rows.len(), 1);
+        let button = w.find("clear-errors");
+        let label = button.label().unwrap();
+        assert!(
+            label.contains("分组全部 2 条收藏") || label.contains("all 2 favorites"),
+            "{label}"
+        );
+        assert!(
+            label.contains("失败 1 条") || label.contains("1 failed"),
+            "{label}"
+        );
+    });
+    click(cx, handle, "clear-errors");
+    until(&rt, cx, |cx| {
+        saved.read(cx).batch.is_none() && session.read(cx).reload.is_none()
+    });
+    frame(cx, handle, |w, cx| {
+        assert_dialog_contains(w, cx, "当前分组全部 2 条收藏", "entire group (2 favorites)");
+        assert_dialog_contains(w, cx, "1 条不在当前筛选结果内", "one record outside");
+    });
+    let recovered = sandbox::sample(200);
+    assert_eq!(
+        rt.block_on(hub.save_snapshots(
+            hub.begin_refresh(),
+            SavedList::Favorites,
+            &[(&missing).into()],
+            &[recovered]
+        ))
+        .unwrap(),
+        1
+    );
+    click(cx, handle, "save-entry");
+    until(&rt, cx, |cx| {
+        !session.read(cx).editing && session.read(cx).reload.is_none()
+    });
+    frame(cx, handle, |w, cx| {
+        assert_dialog_contains(w, cx, "记录已变更", "Records changed");
+        assert_eq!(session.read(cx).library.favorites.len(), 2);
+        w.press("escape", cx);
+    });
+}
+
+#[gpui_kit::test]
+async fn filtered_history_cleanup_discloses_hidden_deletions(cx: &mut TestAppContext) {
+    let (rt, handle, saved, session) =
+        view(cx, |s, w, cx| Saved::new(SavedList::History, s, w, cx)).await;
+    let hub = cx.update(|cx| session.read(cx).hub.clone());
+    for ix in [1, 200, 201] {
+        rt.block_on(history_store::add_history(hub.pool(), &sandbox::sample(ix)))
+            .unwrap();
+    }
+    cx.update(|cx| session.update(cx, |s, cx| s.reload(handle, cx)));
+    until(&rt, cx, |cx| saved.read(cx).rows.len() == 3);
+    click(cx, handle, "refresh-saved");
+    until(&rt, cx, |cx| {
+        saved.read(cx).batch.is_none() && session.read(cx).reload.is_none()
+    });
+    click(cx, handle, "find-saved");
+    fill(cx, handle, "saved-search", "27016");
+    frame(cx, handle, |w, cx| {
+        assert_eq!(saved.read(cx).rows.len(), 1);
+        let button = w.find("clear-errors");
+        let label = button.label().unwrap();
+        assert!(
+            label.contains("全部 3 条历史") || label.contains("all 3 history"),
+            "{label}"
+        );
+        assert!(
+            label.contains("失败 2 条") || label.contains("2 failed"),
+            "{label}"
+        );
+    });
+    click(cx, handle, "clear-errors");
+    until(&rt, cx, |cx| {
+        saved.read(cx).batch.is_none() && session.read(cx).reload.is_none()
+    });
+    frame(cx, handle, |w, cx| {
+        assert_dialog_contains(w, cx, "全部 3 条历史", "all 3 history");
+        assert_dialog_contains(w, cx, "2 条不在当前筛选结果内", "2 are outside");
+        w.press("escape", cx);
+    });
+    assert_eq!(
+        rt.block_on(history_store::list_history(hub.pool()))
+            .unwrap()
+            .len(),
+        3
+    );
+    click(cx, handle, "clear-errors");
+    until(&rt, cx, |cx| {
+        saved.read(cx).batch.is_none() && session.read(cx).reload.is_none()
+    });
+    click(cx, handle, "save-entry");
+    until(&rt, cx, |cx| session.read(cx).library.history.len() == 1);
+    assert_eq!(
+        session.read_with(cx, |s, _| s.library.history[0].address.clone()),
+        sandbox::sample(1).address
+    );
+}
+
+#[gpui_kit::test]
+async fn changed_rows_and_total_udp_failure_do_not_offer_cleanup(cx: &mut TestAppContext) {
+    let (rt, handle, saved, session) =
+        view(cx, |s, w, cx| Saved::new(SavedList::Favorites, s, w, cx)).await;
+    let hub = cx.update(|cx| session.read(cx).hub.clone());
+    let first = rt
+        .block_on(favorites_store::add_favorite(hub.pool(), favorite_input(1)))
+        .unwrap();
+    rt.block_on(favorites_store::add_favorite(
+        hub.pool(),
+        favorite_input(200),
+    ))
+    .unwrap();
+    cx.update(|cx| session.update(cx, |s, cx| s.reload(handle, cx)));
+    until(&rt, cx, |cx| saved.read(cx).rows.len() == 2);
+    click(cx, handle, "clear-errors");
+    // The GPUI task has captured the old versions. Tokio runs on this thread
+    // and cannot submit the batch to SQLite until GPUI delivers its results.
+    rt.block_on(favorites_store::update_favorite(
+        hub.pool(),
+        first.id,
+        favorite_input(201),
+    ))
+    .unwrap();
+    until(&rt, cx, |cx| {
+        saved.read(cx).batch.is_none() && session.read(cx).reload.is_none()
+    });
+    frame(cx, handle, |w, cx| {
+        assert!(!w.has_active_dialog(cx));
+        assert!(!w.notifications(cx).is_empty());
+        let rows = &session.read(cx).library.favorites;
+        assert_eq!(rows.iter().filter(|f| f.last_snapshot.is_some()).count(), 1);
+        w.clear_notifications(cx);
+    });
+    click(cx, handle, "clear-errors");
+    until(&rt, cx, |cx| {
+        saved.read(cx).batch.is_none() && session.read(cx).reload.is_none()
+    });
+    frame(cx, handle, |w, cx| {
+        assert!(!w.has_active_dialog(cx));
+        assert!(!w.notifications(cx).is_empty());
+        assert_eq!(session.read(cx).library.favorites.len(), 2);
+    });
+}

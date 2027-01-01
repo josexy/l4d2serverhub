@@ -1,77 +1,55 @@
-name: Test
+name: Native tests
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
   pull_request:
-    branches:
-      - main
+    branches: [main]
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  frontend:
-    name: Frontend build
-    runs-on: ubuntu-latest
-
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 90
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
         with:
-          node-version: 22
-          cache: npm
+          persist-credentials: false
+      - name: Use rust-toolchain.toml
+        run: rustc -Vv
+      - uses: Swatinem/rust-cache@v2
+      - name: Check the workspace and driver
+        shell: bash
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+          cargo test --workspace --locked
+          cargo test --workspace --all-features --locked
 
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Build
-        run: npm run build
-
-  rust:
-    name: Rust checks
-    runs-on: ubuntu-latest
-
+  linux:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Install Tauri Linux dependencies
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Use rust-toolchain.toml
+        run: rustc -Vv
+      - uses: Swatinem/rust-cache@v2
+      - name: Install GPUI dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            build-essential \
-            curl \
-            file \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            libsqlite3-dev \
-            libssl-dev \
-            libwebkit2gtk-4.1-dev \
-            libxdo-dev \
-            pkg-config \
-            wget
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
-
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-
-      - name: Check formatting
-        run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
-
-      - name: Test
-        run: cargo test --manifest-path src-tauri/Cargo.toml
-
-      - name: Clippy
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config libfontconfig1-dev libfreetype6-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev libegl1 libvulkan1
+      - name: Check the workspace
+        run: |
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo test --workspace --locked

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=L4D2 Server Hub
+Comment=Browse and join Left 4 Dead 2 servers
+Comment[zh_CN]=查找并加入求生之路 2 服务器
+Exec=l4d2-server-hub
+TryExec=l4d2-server-hub
+Icon=com.l4d2serverhub.desktop
+StartupWMClass=com.l4d2serverhub.desktop
+Terminal=false
+Categories=Game;ActionGame;
+Keywords=Steam;L4D2;Left 4 Dead 2;

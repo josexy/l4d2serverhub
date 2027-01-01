@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="src-tauri/icons/128x128@2x.png" alt="L4D2 Server Hub 图标" width="96" height="96" />
+  <img src="assets/icons/128x128@2x.png" alt="L4D2 Server Hub 图标" width="96" height="96" />
 </p>
 
 <h1 align="center">L4D2 Server Hub</h1>
@@ -16,7 +16,7 @@
   <a href="https://github.com/josexy/l4d2serverhub/issues">反馈问题</a>
 </p>
 
-L4D2 Server Hub 是一款基于 Tauri、React 和 Rust 的《求生之路 2》桌面服务器浏览器与启动器。你可以搜索公共服务器，查看地图与在线人数，整理收藏，并通过 Steam 连接游戏。收藏、历史记录与偏好设置使用 SQLite 保存在本地。
+L4D2 Server Hub 是一款使用 Rust 和 GPUI Kit 开发的《求生之路 2》桌面服务器浏览器与启动器。你可以搜索公共服务器，查看地图与在线人数，整理收藏，并通过 Steam 连接游戏。收藏、历史记录与偏好设置使用 SQLite 保存在本地。
 
 ## 功能
 
@@ -30,16 +30,20 @@ L4D2 Server Hub 是一款基于 Tauri、React 和 Rust 的《求生之路 2》�
 
 ## 程序截图
 
-以下截图来自当前程序前端，使用示例服务器数据展示界面。截图对应开发中的版本，已发布版本的外观可能有所不同。
+以下截图使用示例服务器数据，拍摄于 Windows 125% 缩放环境。
 
-### 公共服务器 · 浅色主题
-
-![浅色主题下的公共服务器列表，展示搜索、筛选、在线人数、延迟与连接操作](docs/screenshots/servers-light.png)
+![浅色公开服务器列表，包含人数、地图和模式筛选](docs/screenshots/gpui-servers-light.png)
 
 <details>
-<summary><strong>收藏与分组 · 深色主题</strong></summary>
+<summary>收藏、详情、设置及其他页面</summary>
 
-![深色主题下的收藏服务器与分组管理](docs/screenshots/favorites-dark.png)
+![深色收藏页，展示分组、模式标签和行内操作](docs/screenshots/gpui-favorites-dark.png)
+
+<img src="docs/screenshots/gpui-detail-dark.png" alt="独立详情窗中的快照、玩家名单与自动重试" width="480" />
+
+![浅色客户端设置页，展示查询、代理、主题、语言和诊断日志](docs/screenshots/gpui-settings-light.png)
+
+[Steam 来源](docs/screenshots/gpui-network-light.png) · [日志和备份](docs/screenshots/gpui-logs-light.png) · [最近连接](docs/screenshots/gpui-history-light.png) · [详情侧栏](docs/screenshots/gpui-sheet-light.png) · [关于](docs/screenshots/gpui-about-light.png)
 
 </details>
 
@@ -53,7 +57,7 @@ L4D2 Server Hub 是一款基于 Tauri、React 和 Rust 的《求生之路 2》�
 | macOS，Apple Silicon 与 Intel | 通用版本 DMG、应用 ZIP |
 | Linux x64 | AppImage、DEB、RPM |
 
-Windows 需要安装 [Microsoft Edge WebView2 Runtime](https://v2.tauri.app/start/prerequisites/#webview2)。macOS 发布包采用 ad-hoc 签名，尚未经过 Apple 公证。
+Windows 包静态链接 MSVC 运行库。macOS 打包脚本采用 ad-hoc 签名，不含 Apple 公证。
 
 连接服务器需要当前系统上可正常运行的 Steam 和《求生之路 2》。程序通过 `steam://connect/host:port` 唤起连接，不包含游戏本体。
 
@@ -71,9 +75,11 @@ Windows 需要安装 [Microsoft Edge WebView2 Runtime](https://v2.tauri.app/star
 
 ### 本地存储和备份
 
-数据库文件 `l4d2-server-hub.sqlite` 保存在操作系统的应用数据目录中。Windows 免安装版本也使用该目录保存设置和服务器数据。
+数据库文件 `l4d2-server-hub.sqlite` 保存在系统的应用数据目录中。Windows 安装版与便携版共用 `%APPDATA%\com.l4d2serverhub.desktop\`，请勿同时运行。
 
-更换电脑或替换数据前，可先在 **设置** 中导出 JSON 备份。导入会先校验备份内容，再 **替换现有设置、分组、收藏和连接历史**。搜索历史不包含在备份中。
+打开已有数据库时，程序会先校验主库和恢复副本，再写入数据。如果没有副本，程序会在同一目录创建 `l4d2-server-hub.backup.sqlite`。这份快照只创建一次。若校验失败，请退出程序并保留完整数据目录，包括其中的 WAL 和 SHM 文件。
+
+如需备份最新数据，请在更换电脑或替换数据前，从 **设置** 导出 JSON 备份。备份中的设置字段必须完整，每个服务器地址最多只能有一条连接历史。导入时会先校验备份内容，通过后再 **替换现有设置、分组、收藏和连接历史**。搜索历史保留在本机。
 
 ### 服务器查询
 
@@ -96,67 +102,54 @@ Windows 需要安装 [Microsoft Edge WebView2 Runtime](https://v2.tauri.app/star
 
 ## 本地开发
 
-### 环境要求
+### Windows 开发环境
 
-- Node.js **22.12+** 和 npm；CI 使用 Node.js 22。
-- 稳定版 Rust 工具链，包含 `rustfmt` 和 `clippy`。
-- 当前操作系统所需的 [Tauri 2 系统依赖](https://v2.tauri.app/start/prerequisites/)。
+安装 Rustup、Visual Studio C++ 桌面工具和 Windows SDK。根目录的 `rust-toolchain.toml` 选用 Rust 1.100.0，无需修改全局默认工具链。`crates/desktop` 使用 GPUI Kit 1.2.0 和 GPUI 0.3.0，`crates/hub-core` 负责网络、Steam 地址校验和 SQLite。
 
-### 启动开发环境
+```powershell
+cargo run --locked -p desktop -- --sandbox
+cargo fmt --all -- --check
+cargo test --workspace --locked
+cargo test --workspace --all-features --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo build --release --locked -p desktop
+.\target\release\l4d2-server-hub.exe --sandbox --no-tray
+```
+
+`--sandbox` 使用内存数据库、离线列表、模拟凭据与模拟连接。可用 `--sandbox-rows=10000` 指定行数。默认关闭主窗口会隐藏到托盘，用托盘菜单或 Ctrl+Q 完全退出。`--no-tray` 让关闭主窗口直接退出。
+
+移除 `--sandbox` 后，程序会使用本地数据、真实网络和系统凭据。连接服务器时会唤起 Steam。
+
+### CI 与打包
+
+[只读测试](.github/workflows/test.yml) 在推送到 `main`、向 `main` 提交拉取请求或手动触发时检查 Windows 和 Linux。[发布工作流](.github/workflows/release.yml) 由推送 `v*` 标签或手动指定已有标签触发。标签必须与根 Cargo 工作区版本加 `v` 前缀完全一致，三个平台使用同一提交构建，发布前复核校验和。含预发布后缀的标签自动标为预发布。
+
+各平台分别在 `target/packages/` 生成程序包与校验清单。
+
+| 平台 | 程序包 | SHA-256 清单 |
+| --- | --- | --- |
+| Windows x64 | MSI、便携 ZIP | `SHA256SUMS-Windows-x64.txt` |
+| macOS 通用 | DMG、应用 ZIP | `SHA256SUMS-macOS-universal.txt` |
+| Linux x64 | AppImage、DEB、RPM | `SHA256SUMS-Linux-x64.txt` |
+
+Windows x64 安装 WiX 3.14、PowerShell 7 和 Python 3.10+ 后，运行 `pwsh -File scripts/package/windows.ps1`。脚本会校验安装包标识、文件内容和校验和。MSI 面向整机安装，只升级数字版本更低的程序。切换同一数字版本的构建时，先从托盘退出程序，再从 Windows 设置卸载。
+
+macOS 安装两个 Apple 架构的 Rust 目标后运行 `bash scripts/package/macos.sh`。Linux 按发布工作流安装依赖后，在仓库根目录运行以下命令。
 
 ```bash
-git clone https://github.com/josexy/l4d2serverhub.git
-cd l4d2serverhub
-npm install
-npm run tauri dev
+bash scripts/package/linux/tools.sh
+python3 scripts/package/linux.py --nfpm target/tools/nfpm --runtime target/tools/runtime-x86_64
+bash scripts/package/linux/verify.sh
 ```
 
-`npm run tauri dev` 会同时启动 Vite 前端和桌面程序。仅调整前端布局时，可用 `npm run dev` 在 `http://localhost:1420` 启动 Vite；服务器查询、数据持久化和 Steam 启动等功能需要 Tauri 后端。
-
-### 构建与检查
-
-```bash
-# 构建前端资源
-npm run build
-
-# 构建桌面程序和平台安装包
-npm run tauri build
-
-# 运行后端测试与检查
-cargo test --manifest-path src-tauri/Cargo.toml
-cargo fmt --manifest-path src-tauri/Cargo.toml --check
-cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-```
-
-默认的本地安装包输出到 `src-tauri/target/release/bundle/`。各平台的具体打包命令见 [发布工作流](.github/workflows/release.yml)。
-
-### 技术栈与目录
-
-| 层级 | 技术 |
-| --- | --- |
-| 桌面与后端 | Tauri 2、Rust、Tokio |
-| 前端 | React 19、TypeScript、Vite |
-| UI | Tailwind CSS 4、shadcn-style 组件、Radix UI、lucide-react |
-| 存储与网络 | SQLite、sqlx、reqwest、rustls、Source A2S UDP |
-
-```text
-src/
-  components/       应用组件与通用 UI 基础组件
-  lib/              Tauri API 封装、类型、偏好设置与国际化
-  pages/            服务器、收藏、历史、设置和关于页面
-src-tauri/
-  src/              命令、存储、服务器查询与 Steam 启动器
-  tests/            Rust 集成测试
-  icons/            程序图标
-docs/screenshots/   README 截图
-.github/workflows/  构建检查与发布打包
-```
+如使用预编译的 Linux 程序，给 `linux.py` 和 `verify.sh` 传入相同的 `--binary 路径`。校验脚本也可读取 `HUB_LINUX_BINARY`。
 
 ## 参与贡献
 
 欢迎提交问题和 Pull Request。[反馈问题](https://github.com/josexy/l4d2serverhub/issues) 时，请附上操作系统、程序版本、复现步骤与相关错误信息。
 
-请保持修改范围清晰，遵循仓库的 [开发约定](AGENTS.md)，并运行与变更相关的检查。前端改动应通过 `npm run build`，后端行为改动应补充确定性的 Rust 测试；涉及桌面集成时，使用 `npm run tauri dev` 验证实际运行效果。
+请遵循仓库的 [开发约定](AGENTS.md)，使用上方 Cargo 命令和隔离数据验证改动。业务改动需补充确定性的 Rust 测试。
 
 ## 许可证
 
