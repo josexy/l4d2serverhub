@@ -68,7 +68,7 @@ async fn verify_and_backup(pool: &SqlitePool, directory: &Path) -> AppResult<()>
         Ok(_) => {
             // Wait for both checks even on error so Windows can reopen both files.
             let (current, copy) = tokio::join!(check_existing(&mut current), check_backup(&backup));
-            return current.and(copy);
+            return current.and(copy).map(|_| ());
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(database_error(e)),
@@ -97,7 +97,29 @@ async fn verify_and_backup(pool: &SqlitePool, directory: &Path) -> AppResult<()>
         .execute(&mut *current)
         .await
         .map_err(database_error)?;
-    check_backup(temp.path()).await?;
+    if let Some(url) = check_backup(temp.path()).await? {
+        // Sanitize only the verified, unpublished copy. Never rewrite an existing
+        // database or recovery file on open, or leave the old URL in free space.
+        let options = SqliteConnectOptions::new()
+            .filename(temp.path())
+            .pragma("trusted_schema", "OFF")
+            .pragma("secure_delete", "ON")
+            .pragma("journal_mode", "MEMORY");
+        let mut copy = SqliteConnection::connect_with(&options)
+            .await
+            .map_err(database_error)?;
+        let updated = sqlx::query(
+            "UPDATE settings SET value_json = json_set(value_json, '$.httpProxy.customUrl', ?) WHERE key = 'app'",
+        )
+        .bind(url)
+        .execute(&mut copy)
+        .await;
+        copy.close().await.map_err(database_error)?;
+        updated.map_err(database_error)?;
+        if check_backup(temp.path()).await?.is_some() {
+            return Err(AppError::Database("Cannot sanitize recovery copy".into()));
+        }
+    }
     tokio::task::spawn_blocking(move || temp.persist_noclobber(backup))
         .await
         .map_err(database_error)?
@@ -105,7 +127,7 @@ async fn verify_and_backup(pool: &SqlitePool, directory: &Path) -> AppResult<()>
     Ok(())
 }
 
-async fn check_backup(path: &Path) -> AppResult<()> {
+async fn check_backup(path: &Path) -> AppResult<Option<String>> {
     if !tokio::fs::symlink_metadata(path)
         .await
         .map_err(database_error)?
@@ -124,10 +146,12 @@ async fn check_backup(path: &Path) -> AppResult<()> {
         .map_err(database_error)?;
     let result = check_existing(&mut copy).await;
     let closed = copy.close().await.map_err(database_error);
-    result.and(closed)
+    let redacted_proxy = result?;
+    closed?;
+    Ok(redacted_proxy)
 }
 
-async fn check_existing(connection: &mut SqliteConnection) -> AppResult<()> {
+async fn check_existing(connection: &mut SqliteConnection) -> AppResult<Option<String>> {
     use crate::errors::AppError;
     let check: String = sqlx::query_scalar("PRAGMA quick_check")
         .fetch_one(&mut *connection)
@@ -157,10 +181,8 @@ async fn check_existing(connection: &mut SqliteConnection) -> AppResult<()> {
             "Unrecognized or inconsistent L4D2 database".into(),
         ));
     }
-    crate::settings_store::read_settings(connection)
-        .await?
-        .validate()
-        .map_err(AppError::InvalidSettings)
+    let (settings, redacted) = crate::settings_store::read_for_recovery(connection).await?;
+    Ok(redacted.then_some(settings.http_proxy.custom_url))
 }
 
 pub(crate) fn parse_snapshot(

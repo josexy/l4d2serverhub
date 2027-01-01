@@ -297,6 +297,22 @@ async fn settings_share_one_scroll_area_and_invalid_fields_cannot_be_saved(
         assert!(!session.read(cx).saving);
     });
     fill(cx, w, "http-timeout", "1500");
+    fill(
+        cx,
+        w,
+        "proxy-url",
+        "http://private-user:private-pass@localhost",
+    );
+    click(cx, w, "save-settings");
+    frame(cx, w, |window, cx| {
+        assert!(window.find("proxy-url-error").visible());
+        assert!(!settings.read(cx).error.unwrap().contains("private-"));
+        assert!(!session.read(cx).saving);
+        assert_eq!(
+            session.read(cx).settings.http_proxy.mode,
+            HttpProxyMode::System
+        );
+    });
     fill(cx, w, "proxy-url", "http://127.0.0.1:7890");
     frame(cx, w, |window, _| {
         assert!(window.try_find("http-timeout-error").is_none());

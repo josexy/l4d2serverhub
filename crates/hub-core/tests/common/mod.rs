@@ -3,6 +3,34 @@ use hub_core::models::{
     Favorite, FavoriteGroup, HistoryRecord, ServerSnapshot, ServerSnapshotInput,
 };
 
+pub fn legacy_settings() -> [serde_json::Value; 2] {
+    let v100 = serde_json::json!({
+        "queryTimeoutMs": 4500, "a2sTimeoutMs": 750, "serverDetailsQueryMode": "http",
+        "theme": "light", "language": "zh-CN",
+        "httpProxy": {"mode": "system", "customUrl": ""},
+        "serverBrowser": {
+            "filters": {
+                "query": "coop", "showOnline": true, "showEmpty": false,
+                "showOfficial": true, "showThird": true, "modeSelections": ["coop"],
+                "customRules": {
+                    "priority": "blacklist", "whitelist": {"ip": "", "text": ""},
+                    "blacklist": {"ip": "", "text": ""}
+                }
+            },
+            "sort": "playersDesc", "pageSize": 25
+        },
+        "logging": {"enabled": true, "level": "debug"}
+    });
+    let mut v105 = v100.clone();
+    v105["httpTimeoutMs"] = v105
+        .as_object_mut()
+        .unwrap()
+        .remove("queryTimeoutMs")
+        .unwrap();
+    v105["serverDetailsDisplayMode"] = "window".into();
+    [v100, v105]
+}
+
 pub fn valid_snapshot() -> ServerSnapshot {
     ServerSnapshot::try_new(ServerSnapshotInput {
         server_id: Some("server-test".to_string()),

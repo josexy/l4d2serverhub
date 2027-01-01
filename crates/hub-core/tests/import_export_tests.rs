@@ -3,7 +3,7 @@ mod common;
 use chrono::Utc;
 use common::{default_group, favorite, history_record, valid_snapshot};
 use hub_core::errors::AppError;
-use hub_core::import_export::{BackupPayload, export_data, import_data};
+use hub_core::import_export::{BackupPayload, export_data, import_data, parse_backup};
 use hub_core::models::{
     AppSettings, Favorite, FavoriteGroup, FavoriteInput, HttpProxyMode, LogLevel,
     ServerDetailsDisplayMode, ServerListSource, ServerSnapshot,
@@ -55,6 +55,92 @@ async fn assert_existing_data_unchanged(
         .unwrap();
     assert_eq!(favorites.len(), 1);
     assert_eq!(favorites[0].id, existing_favorite.id);
+}
+
+#[tokio::test]
+async fn import_legacy_v1_settings_preserves_preferences_and_exports_current_names() {
+    let pool = memory_pool().await;
+    let mut backup = serde_json::to_value(export_data(&pool).await.unwrap()).unwrap();
+    for (json, display) in common::legacy_settings()
+        .into_iter()
+        .zip(["sidePanel", "window"])
+    {
+        backup["settings"] = json;
+        let payload = parse_backup(&backup.to_string()).unwrap();
+        import_data(&pool, payload).await.unwrap();
+        let saved = serde_json::to_value(export_data(&pool).await.unwrap()).unwrap();
+        let settings = &saved["settings"];
+        assert_eq!(settings["serverListSource"], "thirdParty");
+        assert_eq!(settings["steamCacheSeconds"], 60);
+        assert_eq!(settings["serverDetailsDisplayMode"], display);
+        assert_eq!(settings["httpTimeoutMs"], 4500);
+        assert!(settings.get("queryTimeoutMs").is_none());
+        assert_eq!(
+            settings["serverBrowser"],
+            backup["settings"]["serverBrowser"]
+        );
+    }
+}
+
+#[tokio::test]
+async fn legacy_settings_still_require_complete_unambiguous_valid_fields() {
+    let mut backup =
+        serde_json::to_value(export_data(&memory_pool().await).await.unwrap()).unwrap();
+    let [v100, v105] = common::legacy_settings();
+    for (key, value) in [
+        ("httpTimeoutMs", 4500.into()),
+        ("httpTimeoutMs", 5000.into()),
+        ("steamApiKey", "secret".into()),
+        ("serverListSource", "thirdParty".into()),
+        ("steamCacheSeconds", 60.into()),
+        ("serverDetailsDisplayMode", serde_json::Value::Null),
+        ("logging", serde_json::json!({"enabled": true})),
+        ("a2sTimeoutMs", 0.into()),
+    ] {
+        backup["settings"] = v100.clone();
+        backup["settings"][key] = value;
+        assert!(parse_backup(&backup.to_string()).is_err(), "{key}");
+    }
+    backup["settings"] = v105;
+    backup["settings"]["serverListSource"] = serde_json::Value::Null;
+    assert!(parse_backup(&backup.to_string()).is_err());
+}
+
+#[tokio::test]
+async fn proxy_credentials_are_rejected_without_echoing_or_replacing_data() {
+    let pool = memory_pool().await;
+    let (group, favorite) = seed_existing_data(&pool).await;
+    let mut payload = export_data(&memory_pool().await).await.unwrap();
+    for mode in [
+        HttpProxyMode::Custom,
+        HttpProxyMode::System,
+        HttpProxyMode::None,
+    ] {
+        for url in [
+            "http://private-user@localhost",
+            "https://:private-pass@localhost",
+            "http://private-user:private-pass@localhost:8080",
+        ] {
+            payload.settings.http_proxy.mode = mode;
+            payload.settings.http_proxy.custom_url = url.into();
+            let json = serde_json::to_string(&payload).unwrap();
+            for message in [
+                payload.settings.validate().unwrap_err(),
+                hub_core::settings_store::save_settings(&pool, &payload.settings)
+                    .await
+                    .unwrap_err()
+                    .to_string(),
+                parse_backup(&json).unwrap_err().to_string(),
+                import_data(&pool, payload.clone())
+                    .await
+                    .unwrap_err()
+                    .to_string(),
+            ] {
+                assert!(!message.contains("private-") && !message.contains("localhost"));
+            }
+        }
+    }
+    assert_existing_data_unchanged(&pool, &group, &favorite).await;
 }
 
 #[tokio::test]

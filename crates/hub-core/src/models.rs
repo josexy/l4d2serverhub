@@ -657,7 +657,28 @@ pub struct HttpProxySettings {
 }
 
 impl HttpProxySettings {
+    /// Older databases could store userinfo even while the proxy was disabled.
+    /// Keep only the endpoint so a custom proxy is never silently bypassed.
+    pub(crate) fn redacted_url(&self) -> Option<String> {
+        let url = self.custom_url.trim();
+        if !url.contains('@') {
+            return None;
+        }
+        match url::Url::parse(url) {
+            Ok(parsed) if !parsed.username().is_empty() || parsed.password().is_some() => {
+                let host = &parsed[url::Position::BeforeHost..url::Position::AfterPort];
+                Some(format!("{}://{host}", parsed.scheme()))
+            }
+            Ok(parsed) if parsed.has_host() => None,
+            // Also discard malformed user:password@host drafts in inactive modes.
+            _ => Some(String::new()),
+        }
+    }
+
     pub fn validate(&self) -> Result<(), String> {
+        if self.redacted_url().is_some() {
+            return Err("custom proxy URL must not contain credentials".into());
+        }
         if self.mode != HttpProxyMode::Custom {
             return Ok(());
         }
@@ -667,16 +688,9 @@ impl HttpProxySettings {
             return Err("custom proxy URL is required when proxy mode is custom".to_string());
         }
 
-        let parsed = url::Url::parse(custom_url)
-            .map_err(|err| format!("custom proxy URL is invalid: {err}"))?;
-        match parsed.scheme() {
-            "http" | "https" => {}
-            scheme => {
-                return Err(format!(
-                    "custom proxy URL scheme '{}' is unsupported; use http or https",
-                    scheme
-                ));
-            }
+        let parsed = url::Url::parse(custom_url).map_err(|_| "custom proxy URL is invalid")?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return Err("custom proxy URL must use http or https".into());
         }
 
         if parsed.host().is_none() {

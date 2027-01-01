@@ -14,6 +14,7 @@ const DEFAULT_GROUP_ID: &str = "default";
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BackupPayload {
     pub version: u32,
+    #[serde(deserialize_with = "settings_store::deserialize_settings")]
     pub settings: AppSettings,
     pub groups: Vec<FavoriteGroup>,
     pub favorites: Vec<Favorite>,

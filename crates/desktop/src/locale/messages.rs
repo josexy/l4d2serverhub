@@ -206,7 +206,10 @@ messages! {
         "Steam 缓存时长应为 1 到 3600 秒的整数。",
         "Steam cache duration must be a whole number from 1 to 3600 seconds."
     ),
-    InvalidProxyUrl => ("请输入包含主机名的 HTTP 或 HTTPS 代理地址。", "Enter an HTTP or HTTPS proxy URL with a host."),
+    InvalidProxyUrl => (
+        "请输入包含主机名的 HTTP 或 HTTPS 代理地址，请勿包含用户名和密码。",
+        "Enter an HTTP or HTTPS proxy URL with a host and no username or password."
+    ),
     InvalidSteamKey => ("Steam 密钥必须是 32 位十六进制字符。", "The Steam key must contain 32 hexadecimal characters."),
     SimulatedKeyTest => ("模拟验证通过，未保存密钥。", "Simulated test passed. Key not saved."),
     SteamTestPassed => ("Steam 连接成功，未保存密钥。", "Connected to Steam. Key not saved."),

@@ -476,23 +476,99 @@ async fn invalid_history_counts_block_reads_and_reconnects_without_rewriting_dat
     }
 }
 
-#[tokio::test]
-async fn incomplete_settings_block_open_before_creating_a_recovery_copy() {
+async fn database_with_settings(settings: &serde_json::Value) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join(hub_core::DATABASE_FILE_NAME);
-    let db = create_pool_at_path(&path).await.unwrap();
-    let mut settings = serde_json::to_value(AppSettings::default()).unwrap();
-    settings.as_object_mut().unwrap().remove("serverListSource");
+    let db = create_pool_at_path(dir.path().join(hub_core::DATABASE_FILE_NAME))
+        .await
+        .unwrap();
     sqlx::query("INSERT INTO settings(key, value_json) VALUES ('app', ?)")
         .bind(settings.to_string())
         .execute(&db)
         .await
         .unwrap();
     db.close().await;
-    let before = std::fs::read(&path).unwrap();
-    assert!(hub_core::database::open(dir.path()).await.is_err());
-    assert!(!dir.path().join(BACKUP_FILE_NAME).exists());
-    assert_eq!(std::fs::read(path).unwrap(), before);
+    dir
+}
+
+#[tokio::test]
+async fn legacy_settings_open_with_new_and_existing_recovery_copies_without_rewriting() {
+    use hub_core::{database::open, settings_store::get_settings};
+    for (json, mode) in common::legacy_settings().into_iter().zip([
+        ServerDetailsDisplayMode::SidePanel,
+        ServerDetailsDisplayMode::Window,
+    ]) {
+        let dir = database_with_settings(&json).await;
+        for _ in 0..2 {
+            let db = open(dir.path()).await.unwrap();
+            let settings = get_settings(&db).await.unwrap();
+            assert_eq!(settings.server_list_source, ServerListSource::ThirdParty);
+            assert_eq!(settings.steam_cache_seconds, 60);
+            assert_eq!(settings.server_details_display_mode, mode);
+            assert_eq!(settings.http_timeout_ms, 4500);
+            assert_eq!(settings.server_browser.filters.query, "coop");
+            let stored: String =
+                sqlx::query_scalar("SELECT value_json FROM settings WHERE key='app'")
+                    .fetch_one(&db)
+                    .await
+                    .unwrap();
+            assert_eq!(stored, json.to_string());
+            assert!(dir.path().join(BACKUP_FILE_NAME).is_file());
+            db.close().await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn old_proxy_credentials_are_excluded_from_exports_and_new_recovery_copies() {
+    use hub_core::{database::open, settings_store::get_settings};
+    for mode in ["custom", "system", "none"] {
+        let mut json = common::legacy_settings()[1].clone();
+        json["httpProxy"] = serde_json::json!({
+            "mode": mode, "customUrl": "http://old-user:old-secret@localhost:3128"
+        });
+        let dir = database_with_settings(&json).await;
+        let db = open(dir.path()).await.unwrap();
+        let settings = get_settings(&db).await.unwrap();
+        settings.validate().unwrap();
+        assert_eq!(settings.http_proxy.custom_url, "http://localhost:3128");
+        assert_eq!(settings.http_timeout_ms, 4500);
+        let exported = serde_json::to_string(&export_data(&db).await.unwrap()).unwrap();
+        assert_eq!(
+            hub_core::import_export::parse_backup(&exported)
+                .unwrap()
+                .settings,
+            settings
+        );
+        db.close().await;
+        let copy = std::fs::read(dir.path().join(BACKUP_FILE_NAME)).unwrap();
+        for secret in ["old-user", "old-secret"] {
+            assert!(!exported.contains(secret));
+            assert!(
+                !copy
+                    .windows(secret.len())
+                    .any(|part| part == secret.as_bytes())
+            );
+        }
+        open(dir.path()).await.unwrap().close().await;
+    }
+}
+
+#[tokio::test]
+async fn incomplete_settings_block_open_before_creating_a_recovery_copy() {
+    for missing in [
+        "serverListSource",
+        "steamCacheSeconds",
+        "serverDetailsDisplayMode",
+    ] {
+        let mut settings = serde_json::to_value(AppSettings::default()).unwrap();
+        settings.as_object_mut().unwrap().remove(missing);
+        let dir = database_with_settings(&settings).await;
+        let path = dir.path().join(hub_core::DATABASE_FILE_NAME);
+        let before = std::fs::read(&path).unwrap();
+        assert!(hub_core::database::open(dir.path()).await.is_err());
+        assert!(!dir.path().join(BACKUP_FILE_NAME).exists());
+        assert_eq!(std::fs::read(path).unwrap(), before);
+    }
 }
 
 #[tokio::test]
