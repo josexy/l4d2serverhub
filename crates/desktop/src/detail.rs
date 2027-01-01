@@ -62,8 +62,6 @@ fn window_options(display_id: Option<gpui_kit::DisplayId>, cx: &App) -> WindowOp
     WindowOptions {
         display_id,
         app_id: Some(APP_ID.into()),
-        #[cfg(target_os = "linux")]
-        icon: crate::window::icon(),
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(size(px(480.), px(560.)).min(&bounds.size)),
         ..TitleBar::window_options()

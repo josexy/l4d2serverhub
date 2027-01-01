@@ -32,24 +32,3 @@ jobs:
           cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
           cargo test --workspace --locked
           cargo test --workspace --all-features --locked
-
-  linux:
-    runs-on: ubuntu-22.04
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - name: Use rust-toolchain.toml
-        run: rustc -Vv
-      - uses: Swatinem/rust-cache@v2
-      - name: Install GPUI dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake pkg-config libfontconfig1-dev libfreetype6-dev \
-            libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev libegl1 libvulkan1
-      - name: Check the workspace
-        run: |
-          cargo clippy --workspace --all-targets --locked -- -D warnings
-          cargo test --workspace --locked

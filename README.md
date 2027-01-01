@@ -16,7 +16,7 @@
   <a href="https://github.com/josexy/l4d2serverhub/issues">Report an issue</a>
 </p>
 
-L4D2 Server Hub is a desktop server browser and launcher for Left 4 Dead 2, built with Rust and GPUI Kit. Search public servers, check their maps and player counts, organize favorites, and connect through Steam. Favorites, history, and preferences are stored locally in SQLite.
+L4D2 Server Hub is a Left 4 Dead 2 server browser and launcher for Windows and macOS, built with Rust and GPUI Kit. Search public servers, check their maps and player counts, organize favorites, and connect through Steam. Favorites, history, and preferences are stored locally in SQLite.
 
 ## Features
 
@@ -55,7 +55,6 @@ Get the package for your platform from [GitHub Releases](https://github.com/jose
 | --- | --- |
 | Windows x64 | MSI installer or portable ZIP |
 | macOS, Apple Silicon and Intel | Universal DMG or app ZIP |
-| Linux x64 | AppImage, DEB, or RPM |
 
 Windows packages include the static MSVC runtime. The macOS packaging script uses ad-hoc signing without notarization.
 
@@ -85,7 +84,7 @@ For a current backup, export JSON from **Settings** before moving to another com
 
 **Third-party API** is the default source. It uses the L4D2 server list at [zhrradiant.com](https://zhrradiant.com) without requiring a key. Thanks to its maintainers for providing server data to the community.
 
-To connect directly to Steam, select **Settings → Server list source → Steam Web API**, enter your [personal Web API key](https://steamcommunity.com/dev/apikey), select **Test connection**, then save. The key stays in Windows Credential Manager, macOS Keychain, or Linux Secret Service. SQLite and JSON backups exclude it. Enter the key again after restoring on a new computer. Leaving the field blank keeps the existing local key.
+To connect directly to Steam, select **Settings → Server list source → Steam Web API**, enter your [personal Web API key](https://steamcommunity.com/dev/apikey), select **Test connection**, then save. The key stays in Windows Credential Manager or macOS Keychain. SQLite and JSON backups exclude it. Enter the key again after restoring on a new computer. Leaving the field blank keeps the existing local key.
 
 - Steam mode skips the third-party service at startup and on errors. Details, favorites, and history always use direct A2S UDP queries. Switching back restores your preferred detail method.
 - The client fetches occupied servers, empty servers without a campaign tag, and two map groups of empty campaign servers. It runs up to four requests at once and splits a group once more if it approaches the result limit. Results are deduplicated by game address, so separate game ports on one IP remain distinct. Coverage depends on Steam and can change during a refresh.
@@ -123,7 +122,7 @@ Without `--sandbox`, the app uses your saved data, network connections and syste
 
 ### CI and packaging
 
-[Read-only tests](.github/workflows/test.yml) run on Windows and Linux for pushes and pull requests to `main` and manual runs. The [release workflow](.github/workflows/release.yml) runs on a `v*` tag push or manual dispatch with an existing tag. It checks the tag against `v` plus the root Cargo workspace version, builds the same commit on all three hosts and verifies checksums before publishing. Tags with a prerelease suffix are marked as prereleases.
+[Read-only tests](.github/workflows/test.yml) run on Windows for pushes and pull requests to `main` and manual runs. The [release workflow](.github/workflows/release.yml) runs on a `v*` tag push or manual dispatch with an existing tag. It checks the tag against `v` plus the root Cargo workspace version, builds the same commit on Windows and macOS, and verifies checksums before publishing. Tags with a prerelease suffix are marked as prereleases.
 
 Each host writes its packages and a checksum file to `target/packages/`.
 
@@ -131,19 +130,10 @@ Each host writes its packages and a checksum file to `target/packages/`.
 | --- | --- | --- |
 | Windows x64 | MSI and portable ZIP | `SHA256SUMS-Windows-x64.txt` |
 | macOS universal | DMG and app ZIP | `SHA256SUMS-macOS-universal.txt` |
-| Linux x64 | AppImage, DEB and RPM | `SHA256SUMS-Linux-x64.txt` |
 
 On Windows x64, install WiX 3.14, PowerShell 7 and Python 3.10+, then run `pwsh -File scripts/package/windows.ps1`. The script verifies the installer identity, package contents and checksums. The machine-wide MSI upgrades lower numeric versions only. To switch builds with the same numeric version, quit the app from the tray and uninstall it through Windows Settings first.
 
-On macOS, install both Apple Rust targets and run `bash scripts/package/macos.sh`. On Linux, install the dependencies listed in the release workflow, then run the following from the repository root.
-
-```bash
-bash scripts/package/linux/tools.sh
-python3 scripts/package/linux.py --nfpm target/tools/nfpm --runtime target/tools/runtime-x86_64
-bash scripts/package/linux/verify.sh
-```
-
-To package a prebuilt Linux executable, pass the same `--binary PATH` to both `linux.py` and `verify.sh`. The verifier also accepts `HUB_LINUX_BINARY`.
+On macOS, install both Apple Rust targets with `rustup target add x86_64-apple-darwin aarch64-apple-darwin` and run `bash scripts/package/macos.sh`.
 
 ## Contributing
 

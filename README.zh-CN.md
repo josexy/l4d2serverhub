@@ -16,7 +16,7 @@
   <a href="https://github.com/josexy/l4d2serverhub/issues">反馈问题</a>
 </p>
 
-L4D2 Server Hub 是一款使用 Rust 和 GPUI Kit 开发的《求生之路 2》桌面服务器浏览器与启动器。你可以搜索公共服务器，查看地图与在线人数，整理收藏，并通过 Steam 连接游戏。收藏、历史记录与偏好设置使用 SQLite 保存在本地。
+L4D2 Server Hub 是一款适用于 Windows 和 macOS 的《求生之路 2》服务器浏览器与启动器，使用 Rust 和 GPUI Kit 开发。你可以搜索公共服务器，查看地图与在线人数，整理收藏，并通过 Steam 连接游戏。收藏、历史记录与偏好设置使用 SQLite 保存在本地。
 
 ## 功能
 
@@ -55,7 +55,6 @@ L4D2 Server Hub 是一款使用 Rust 和 GPUI Kit 开发的《求生之路 2》�
 | --- | --- |
 | Windows x64 | MSI 安装包、免安装 ZIP |
 | macOS，Apple Silicon 与 Intel | 通用版本 DMG、应用 ZIP |
-| Linux x64 | AppImage、DEB、RPM |
 
 Windows 包静态链接 MSVC 运行库。macOS 打包脚本采用 ad-hoc 签名，不含 Apple 公证。
 
@@ -85,7 +84,7 @@ Windows 包静态链接 MSVC 运行库。macOS 打包脚本采用 ad-hoc 签名�
 
 **第三方 API** 是默认来源，使用 [zhrradiant.com](https://zhrradiant.com) 提供的 L4D2 服务器列表服务。无需配置 Key，感谢其维护者为社区提供服务器数据。
 
-如需直连 Steam，在 **设置 → 服务器列表来源** 中选择 **Steam Web API**，填入[个人 Web API Key](https://steamcommunity.com/dev/apikey)，点击 **测试连接**，然后保存。Key 保存在系统凭据库中（Windows 凭据管理器、macOS 钥匙串或 Linux Secret Service），不会写入 SQLite 或导出的 JSON。在另一台电脑上恢复备份后需要重新配置 Key。留空可保留本机已保存的 Key。
+如需直连 Steam，在 **设置 → 服务器列表来源** 中选择 **Steam Web API**，填入[个人 Web API Key](https://steamcommunity.com/dev/apikey)，点击 **测试连接**，然后保存。Key 保存在 Windows 凭据管理器或 macOS 钥匙串中，不会写入 SQLite 或导出的 JSON。在另一台电脑上恢复备份后需要重新配置 Key。留空可保留本机已保存的 Key。
 
 - Steam 模式直接向 Steam 请求 L4D2 列表，启动或查询失败时均不会访问第三方列表服务。详情、收藏和历史刷新固定使用 A2S UDP。切回第三方 API 后会恢复原来的详情查询方式。
 - 客户端并发查询有人服务器、非战役空服，以及按地图分开的两组战役空服。每次最多同时发送 4 个请求。某组接近单次返回上限时，会将该组再拆分一次。结果按游戏连接地址去重，同一 IP 的不同游戏端口分别保留。服务器状态会变动，Steam 收录的列表也可能不完整。
@@ -123,7 +122,7 @@ cargo build --release --locked -p desktop
 
 ### CI 与打包
 
-[只读测试](.github/workflows/test.yml) 在推送到 `main`、向 `main` 提交拉取请求或手动触发时检查 Windows 和 Linux。[发布工作流](.github/workflows/release.yml) 由推送 `v*` 标签或手动指定已有标签触发。标签必须与根 Cargo 工作区版本加 `v` 前缀完全一致，三个平台使用同一提交构建，发布前复核校验和。含预发布后缀的标签自动标为预发布。
+[只读测试](.github/workflows/test.yml) 在推送到 `main`、向 `main` 提交拉取请求或手动触发时在 Windows 上运行。[发布工作流](.github/workflows/release.yml) 由推送 `v*` 标签或手动指定已有标签触发。标签必须与根 Cargo 工作区版本加 `v` 前缀完全一致，Windows 和 macOS 使用同一提交构建，发布前复核校验和。含预发布后缀的标签自动标为预发布。
 
 各平台分别在 `target/packages/` 生成程序包与校验清单。
 
@@ -131,19 +130,10 @@ cargo build --release --locked -p desktop
 | --- | --- | --- |
 | Windows x64 | MSI、便携 ZIP | `SHA256SUMS-Windows-x64.txt` |
 | macOS 通用 | DMG、应用 ZIP | `SHA256SUMS-macOS-universal.txt` |
-| Linux x64 | AppImage、DEB、RPM | `SHA256SUMS-Linux-x64.txt` |
 
 Windows x64 安装 WiX 3.14、PowerShell 7 和 Python 3.10+ 后，运行 `pwsh -File scripts/package/windows.ps1`。脚本会校验安装包标识、文件内容和校验和。MSI 面向整机安装，只升级数字版本更低的程序。切换同一数字版本的构建时，先从托盘退出程序，再从 Windows 设置卸载。
 
-macOS 安装两个 Apple 架构的 Rust 目标后运行 `bash scripts/package/macos.sh`。Linux 按发布工作流安装依赖后，在仓库根目录运行以下命令。
-
-```bash
-bash scripts/package/linux/tools.sh
-python3 scripts/package/linux.py --nfpm target/tools/nfpm --runtime target/tools/runtime-x86_64
-bash scripts/package/linux/verify.sh
-```
-
-如使用预编译的 Linux 程序，给 `linux.py` 和 `verify.sh` 传入相同的 `--binary 路径`。校验脚本也可读取 `HUB_LINUX_BINARY`。
+在 macOS 上，先运行 `rustup target add x86_64-apple-darwin aarch64-apple-darwin` 安装两个架构的 Rust 目标，再运行 `bash scripts/package/macos.sh`。
 
 ## 参与贡献
 

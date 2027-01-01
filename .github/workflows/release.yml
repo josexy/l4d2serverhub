@@ -65,15 +65,13 @@ jobs:
             platform: Windows-x64
           - os: macos-15
             platform: macOS-universal
-          - os: ubuntu-22.04
-            platform: Linux-x64
 
     steps:
       - uses: actions/checkout@v6
         with:
           ref: ${{ needs.validate.outputs.commit }}
-          # Manual rebuilds use the workflow revision for the macOS and Linux checks.
-          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && runner.os != 'Windows' && '0' || '1' }}
+          # Manual macOS rebuilds use the packaging script from the workflow revision.
+          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && runner.os == 'macOS' && '0' || '1' }}
           persist-credentials: false
       - name: Use rust-toolchain.toml
         run: rustc -Vv
@@ -102,22 +100,6 @@ jobs:
           fi
           bash scripts/package/macos.sh
 
-      - name: Build and inspect the DEB, RPM and AppImage
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake pkg-config libfontconfig1-dev libfreetype6-dev \
-            libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev libegl1 libvulkan1 \
-            curl rpm cpio squashfs-tools desktop-file-utils
-          bash scripts/package/linux/tools.sh
-          python3 scripts/package/linux.py --nfpm target/tools/nfpm --runtime target/tools/runtime-x86_64
-          # Build from the tag first, then use the verifier shipped with this workflow.
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-            git restore --source="$GITHUB_WORKFLOW_SHA" -- scripts/package/linux/verify.sh
-          fi
-          bash scripts/package/linux/verify.sh
-
       - uses: actions/upload-artifact@v7
         with:
           name: release-assets-${{ matrix.platform }}
@@ -137,14 +119,14 @@ jobs:
           pattern: release-assets-*
           path: release-assets
           merge-multiple: true
-      - name: Verify all seven packages and three manifests
+      - name: Verify four packages and two manifests
         working-directory: release-assets
         shell: bash
         run: |
           base="L4D2-Server-Hub-$RELEASE_TAG"
           shopt -s dotglob
           assets=(*)
-          test "${#assets[@]}" -eq 10
+          test "${#assets[@]}" -eq 6
           for file in "${assets[@]}"; do [[ -f "$file" && ! -L "$file" ]]; done
           verify_packages() {
             local manifest="SHA256SUMS-$1.txt"
@@ -156,7 +138,6 @@ jobs:
           }
           verify_packages Windows-x64 "$base"-Windows-x64{.msi,-Portable.zip}
           verify_packages macOS-universal "$base"-macOS-universal.{dmg,zip}
-          verify_packages Linux-x64 "$base"-Linux-x64.{deb,rpm,AppImage}
           sha256sum --binary -- "${assets[@]}" | sed 's/^/sha256:/' | LC_ALL=C sort > "$RUNNER_TEMP/release.sha256"
       - name: Upload to a draft and verify before publishing
         working-directory: release-assets
@@ -172,7 +153,6 @@ jobs:
 
             - Windows x64 includes a machine-wide MSI and a portable ZIP.
             - macOS universal includes a DMG and an app ZIP, ad-hoc signed without notarization.
-            - Linux x64 includes an AppImage, DEB and RPM.
 
             Verify your download against the matching SHA256SUMS file.
             Exit the running app, including its tray icon, before upgrading.
@@ -198,7 +178,7 @@ jobs:
           url=$(gh release create "$RELEASE_TAG" --draft --verify-tag --target "$RELEASE_COMMIT" \
             --prerelease="$PRERELEASE" --title "L4D2 Server Hub $RELEASE_TAG" --notes "$RELEASE_BODY" ./*)
 
-          # Only the draft created above may be published, with all ten files intact.
+          # Publish only the draft created above, with every file intact.
           draft=$(releases_for_tag | jq -e --arg url "$url" --argjson pre "$PRERELEASE" '
             select(length == 1) | .[0] |
             select(.draft and .html_url == $url and .prerelease == $pre) |

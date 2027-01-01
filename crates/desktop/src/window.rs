@@ -61,58 +61,12 @@ pub(crate) fn hide(window: &gpui_kit::Window) -> bool {
     true
 }
 
-#[cfg(target_os = "linux")]
-pub(crate) fn set_visible(window: &gpui_kit::Window, visible: bool) -> bool {
-    use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
-    use x11rb::{protocol::xproto::ConnectionExt, xcb_ffi::XCBConnection};
-    let (Ok(handle), Ok(display)) = (
-        HasWindowHandle::window_handle(window),
-        window.display_handle(),
-    ) else {
-        return false;
-    };
-    let (RawWindowHandle::Xcb(raw), RawDisplayHandle::Xcb(xcb)) =
-        (handle.as_raw(), display.as_raw())
-    else {
-        return false;
-    };
-    let Some(connection) = xcb.connection else {
-        return false;
-    };
-    // SAFETY: both handles are borrowed from this GPUI window. The temporary
-    // wrapper neither disconnects the shared XCB connection nor outlives it.
-    let Ok(xcb) = (unsafe { XCBConnection::from_raw_xcb_connection(connection.as_ptr(), false) })
-    else {
-        return false;
-    };
-    let request = if visible {
-        xcb.map_window(raw.window.get())
-    } else {
-        xcb.unmap_window(raw.window.get())
-    };
-    request.is_ok_and(|cookie| cookie.check().is_ok())
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) fn icon() -> Option<std::sync::Arc<image::RgbaImage>> {
-    static ICON: std::sync::OnceLock<Option<std::sync::Arc<image::RgbaImage>>> =
-        std::sync::OnceLock::new();
-    ICON.get_or_init(|| {
-        image::load_from_memory(include_bytes!("../../../assets/icons/128x128.png"))
-            .ok()
-            .map(|png| std::sync::Arc::new(png.into_rgba8()))
-    })
-    .clone()
-}
-
 #[cfg(all(windows, feature = "driver"))]
 gpui_kit::actions!(hub, [CheckVisibility]);
 
 pub(crate) fn main_options(cx: &App) -> WindowOptions {
     let mut options = WindowOptions {
         app_id: Some(APP_ID.into()),
-        #[cfg(target_os = "linux")]
-        icon: crate::window::icon(),
         titlebar: Some(TitlebarOptions {
             title: Some(NAME.into()),
             ..TitleBar::title_bar_options()

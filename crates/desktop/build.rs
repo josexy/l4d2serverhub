@@ -1,13 +1,7 @@
 fn main() {
     let target = std::env::var("CARGO_CFG_TARGET_OS").expect("target operating system");
-    if target == "linux" {
-        println!("cargo:rerun-if-env-changed=HUB_LINUX_LIB_DIR");
-        if let Some(dir) = std::env::var_os("HUB_LINUX_LIB_DIR") {
-            println!(
-                "cargo:rustc-link-search=native={}",
-                std::path::PathBuf::from(dir).display()
-            );
-        }
+    if !matches!(target.as_str(), "windows" | "macos") {
+        panic!("L4D2 Server Hub supports Windows and macOS only (target: {target})");
     }
     #[cfg(windows)]
     if target == "windows" {

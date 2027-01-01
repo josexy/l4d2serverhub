@@ -258,8 +258,6 @@ async fn load_session(
         let logs = Some(dir.join("logs"));
         #[cfg(target_os = "macos")]
         let logs = dirs::home_dir().map(|p| p.join("Library/Logs").join(window::APP_ID));
-        #[cfg(not(any(windows, target_os = "macos")))]
-        let logs = dirs::data_local_dir().map(|p| p.join(window::APP_ID).join("logs"));
         (
             pool,
             logs.ok_or_else(|| AppError::LogOperationFailed("No log directory".into()))?,

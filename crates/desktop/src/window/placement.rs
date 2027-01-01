@@ -148,7 +148,7 @@ fn scale(id: DisplayId, _: &Placement) -> f32 {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 fn scale(_: DisplayId, saved: &Placement) -> f32 {
     saved.scale
 }

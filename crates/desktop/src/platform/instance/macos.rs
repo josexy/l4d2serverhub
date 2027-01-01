@@ -14,20 +14,13 @@ pub(crate) struct Instance {
     path: PathBuf,
     inode: u64,
     task: tokio::task::JoinHandle<()>,
-    #[cfg(target_os = "linux")]
-    _bus: Option<zbus::blocking::Connection>,
 }
 
 impl Instance {
     pub(crate) fn acquire(id: &str, sender: Sender) -> AppResult<Option<Self>> {
         // A connection signals activation. Never interpret arguments or paths from the peer.
         let id = id.replace(['.', '-'], "_");
-        #[cfg(target_os = "macos")]
         let path = PathBuf::from(format!("/tmp/{id}_si.sock"));
-        #[cfg(target_os = "linux")]
-        let path = dirs::runtime_dir()
-            .unwrap_or_else(std::env::temp_dir)
-            .join(format!("{id}_{}_si.sock", uid()));
         match UnixStream::connect(&path) {
             Ok(_) => return Ok(None),
             Err(e) if e.kind() == ErrorKind::NotFound => {}
@@ -60,31 +53,7 @@ impl Instance {
                 });
             }
         });
-        let guard = Self {
-            path,
-            inode,
-            task,
-            #[cfg(target_os = "linux")]
-            _bus: None,
-        };
-        #[cfg(target_os = "linux")]
-        let guard = {
-            let mut guard = guard;
-            // Keep the D-Bus name owned as long as this process can write the DB.
-            if id == crate::window::APP_ID.replace(['.', '-'], "_") {
-                let name = format!("{}.SingleInstance", crate::window::APP_ID);
-                if let Ok(builder) = zbus::blocking::connection::Builder::session() {
-                    let builder = builder.name(name).map_err(|_| AppError::DataInUse)?;
-                    match builder.build() {
-                        Ok(connection) => guard._bus = Some(connection),
-                        Err(zbus::Error::NameTaken) => return Err(AppError::DataInUse),
-                        Err(_) => {}
-                    }
-                }
-            }
-            guard
-        };
-        Ok(Some(guard))
+        Ok(Some(Self { path, inode, task }))
     }
 }
 

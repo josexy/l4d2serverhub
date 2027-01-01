@@ -25,7 +25,7 @@ pub(crate) struct Platform {
 }
 
 pub(crate) fn show(w: &mut Window, cx: &mut App) {
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(windows)]
     crate::window::set_visible(w, true);
     cx.activate(true);
     w.activate_window();
@@ -54,9 +54,9 @@ pub(crate) fn listen<V: Render>(
     })
 }
 
-fn request_close(tray: Option<&Tray>, w: &mut Window, cx: &mut App) {
-    if tray.is_some_and(Tray::available) {
-        #[cfg(any(windows, target_os = "linux"))]
+fn request_close(has_tray: bool, w: &mut Window, cx: &mut App) {
+    if has_tray {
+        #[cfg(windows)]
         if crate::window::set_visible(w, false) {
             return;
         }
@@ -65,13 +65,6 @@ fn request_close(tray: Option<&Tray>, w: &mut Window, cx: &mut App) {
             if !crate::window::hide(w) {
                 cx.hide();
             }
-            return;
-        }
-        // Wayland has no X11-style unmap request. Use the compositor's minimize request
-        // and keep an additional restore path through the status notifier.
-        #[cfg(target_os = "linux")]
-        {
-            w.minimize_window();
             return;
         }
     }
@@ -139,9 +132,9 @@ impl Platform {
                 },
             ));
         }
-        let close = tray.clone();
+        let has_tray = tray.is_some();
         window.on_window_should_close(cx, move |w, cx| {
-            request_close(close.as_deref(), w, cx);
+            request_close(has_tray, w, cx);
             false
         });
         Self {
@@ -152,6 +145,6 @@ impl Platform {
     }
 
     pub(crate) fn close(&self, w: &mut Window, cx: &mut App) {
-        request_close(self.tray.as_deref(), w, cx);
+        request_close(self.tray.is_some(), w, cx);
     }
 }

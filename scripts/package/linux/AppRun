@@ -1,3 +1,0 @@
-#!/bin/sh
-set -eu
-exec "$(dirname "$0")/usr/bin/l4d2-server-hub" "$@"
