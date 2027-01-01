@@ -83,7 +83,6 @@ plutil -lint "$app/Contents/Info.plist"
 codesign --force --sign - --timestamp=none "$app"
 verify_app() {
     local app_path="$1" exe="$1/Contents/MacOS/$bin" arch
-    lipo -verify_arch x86_64 arm64 "$exe"
     codesign --verify --deep --strict --verbose=2 "$app_path"
     test -s "$app_path/Contents/Resources/icon.icns"
     test -s "$app_path/Contents/Resources/LICENSE"
@@ -91,6 +90,7 @@ verify_app() {
     test -s "$app_path/Contents/Resources/THIRD-PARTY-NOTICES.txt"
     cmp "$app/Contents/MacOS/$bin" "$exe"
     for arch in x86_64 arm64; do
+        lipo "$exe" -verify_arch "$arch"
         otool -L -arch "$arch" "$exe" | awk '
             NR == 1 { next }
             $1 !~ /^\/(System\/Library|usr\/lib)\// || tolower($0) ~ /webkit|homebrew/ {
