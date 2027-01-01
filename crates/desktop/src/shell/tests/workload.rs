@@ -46,6 +46,70 @@ async fn release_workload(cx: &mut TestAppContext) {
     println!("initial rows={n} first_page={:.1?}", start.elapsed());
     memory("initial");
 
+    // Sample both edges of a real show/dismiss cycle. The ordinary test helper
+    // skips ahead 280 ms and forces a refresh, hiding motion and cache misses.
+    let reduced = cx.update(|cx| cx.reduce_motion());
+    cx.update(|cx| cx.set_reduce_motion(false));
+    for opening in [true, false] {
+        cx.update_window(w, |_, window, cx| {
+            if opening {
+                detail::open(
+                    &session,
+                    detail::target(sandbox::sample(1)),
+                    false,
+                    window,
+                    cx,
+                );
+            } else {
+                window.press("escape", cx);
+            }
+        })
+        .unwrap();
+        let mut durations = Vec::new();
+        let mut visible = Vec::new();
+        for step in 0..=28 {
+            if step > 0 {
+                cx.executor().advance_clock(Duration::from_millis(8));
+                rt.block_on(tokio::task::yield_now());
+                cx.run_until_parked();
+            }
+            cx.update_window(w, |_, window, cx| {
+                window.simulate_next_frame(cx);
+                let start = Instant::now();
+                window.draw(cx).clear(cx);
+                durations.push(start.elapsed());
+                let width = window.try_find("sheet-content").map_or(px(0.), |sheet| {
+                    window.viewport_size().width - sheet.bounds().left()
+                });
+                visible.push(width.as_f32().round() as i32);
+            })
+            .unwrap();
+        }
+        let first = durations[0];
+        durations.sort();
+        println!(
+            "sheet {} first={:.1?} median={:.1?} p95={:.1?} max={:.1?} width={visible:?}",
+            if opening { "open" } else { "close" },
+            first,
+            durations[durations.len() / 2],
+            durations[durations.len() * 95 / 100],
+            durations.last().unwrap()
+        );
+        let full = *visible.iter().max().unwrap();
+        assert!(full > 0);
+        assert_eq!(visible[0], if opening { 0 } else { full });
+        assert_eq!(*visible.last().unwrap(), if opening { full } else { 0 });
+        assert!(visible.windows(2).all(|pair| {
+            let delta = if opening {
+                pair[1] - pair[0]
+            } else {
+                pair[0] - pair[1]
+            };
+            (0..full / 4).contains(&delta)
+        }));
+    }
+    cx.update(|cx| cx.set_reduce_motion(reduced));
+
     // TestWindowExt::scroll redraws for targeting and pointer movement as well.
     // Position the pointer once, then time only one wheel event and one redraw.
     let position = cx

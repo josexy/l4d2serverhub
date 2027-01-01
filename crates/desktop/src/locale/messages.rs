@@ -167,6 +167,7 @@ messages! {
     // Details and automatic retry
     OpenDetailFailed => ("无法打开详情窗口。", "Could not open the details window."),
     SlotAvailable => ("有空位了", "A slot is available"),
+    CloseDetail => ("关闭服务器详情", "Close server details"),
     DetachDetail => ("在独立窗口中打开…", "Open in a separate window…"),
     AddFavorite => ("加入收藏", "Add favorite"),
     CopyAddress => ("复制地址", "Copy address"),

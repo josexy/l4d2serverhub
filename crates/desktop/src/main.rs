@@ -30,6 +30,8 @@ use shell::Shell;
 gpui_kit::actions!(hub, [Quit]);
 
 fn init(cx: &mut gpui_kit::App) {
+    // Mount the inspector below Kit dialogs, menus and notifications.
+    detail::init_panel(cx);
     gpui_kit::init(cx);
     cx.bind_keys([KeyBinding::new(
         if cfg!(target_os = "macos") {

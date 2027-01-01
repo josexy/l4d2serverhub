@@ -1,3 +1,6 @@
+mod panel;
+pub(crate) use panel::{init_panel, panel_visible};
+
 use crate::{
     assets::TITLE_ICON,
     locale::{Locale, Msg},
@@ -79,21 +82,7 @@ pub(crate) fn open(
             == ServerDetailsDisplayMode::SidePanel
     {
         let detail = cx.new(|cx| Detail::new(session.clone(), target, false, window, cx));
-        window.open_sheet(cx, move |sheet, window, cx| {
-            let title = detail.update(cx, |view, cx| view.title(cx));
-            let owner = detail.downgrade();
-            // Kit 1.2 has no drag resize handle. Grow with wider windows.
-            let width = panel_width(window);
-            sheet
-                .title(title)
-                .size(width)
-                .px_0()
-                .bg(cx.theme().group_box)
-                .child(detail.clone())
-                .on_close(move |_, _, cx| {
-                    let _ = owner.update(cx, |this, _| this.stop());
-                })
-        });
+        panel::show(detail, window, cx);
         return;
     }
     let requester = window.window_handle();
@@ -166,6 +155,7 @@ struct Detail {
     target: Target,
     data: Option<ServerDetails>,
     error: Option<AppError>,
+    scroll: gpui_kit::ListState,
     windowed: bool,
     active: bool,
     wait: WaitMode,
@@ -214,9 +204,10 @@ impl Detail {
                         if this.windowed {
                             w.remove_window();
                         } else {
-                            w.close_sheet(cx);
+                            cx.notify();
                         }
                     } else {
+                        this.scroll.remeasure_items(0..1);
                         this.waiting
                             .sync(&this.wait, this.session.read(cx).locale, w, cx);
                         cx.notify();
@@ -229,6 +220,11 @@ impl Detail {
             target,
             data: None,
             error: None,
+            scroll: gpui_kit::ListState::new(
+                1,
+                gpui_kit::ListAlignment::Top,
+                window.rem_size() * 2.5,
+            ),
             windowed,
             active: true,
             wait: WaitMode::Off,
@@ -282,6 +278,7 @@ impl Detail {
             let result = job.await.map_err(failed_task).and_then(|r| r);
             let _ = this.update_in(cx, |this, window, cx| {
                 this.query.take();
+                this.scroll.remeasure_items(0..1);
                 let state = this.session.read(cx);
                 if !this.active || state.generation != generation || state.importing {
                     return;
@@ -435,7 +432,7 @@ impl Detail {
                         .tooltip(show_window)
                         .on_click(cx.listener(|this, _, w, cx| {
                             this.stop();
-                            w.close_sheet(cx);
+                            cx.notify();
                             open(&this.session, this.target.clone(), true, w, cx);
                         })),
                 )
@@ -667,18 +664,18 @@ impl Detail {
             .child(h_flex().child(table::badge(table::primary_mode(Some(row), &[]), l, cx)))
     }
 
-    fn players(&self, l: Locale, cx: &App) -> impl IntoElement {
-        let rows = self
-            .data
-            .as_ref()
-            .map(|data| data.players.as_slice())
-            .unwrap_or_default();
-        let missing = self
-            .data
-            .as_ref()
-            .filter(|data| data.players.is_empty())
-            .map_or(0, |data| data.snapshot.players);
-        let count = rows.len().max(missing.min(255) as usize);
+    fn player_count(&self) -> usize {
+        self.data.as_ref().map_or(0, |data| {
+            if data.players.is_empty() {
+                data.snapshot.players.min(255) as usize
+            } else {
+                data.players.len()
+            }
+        })
+    }
+
+    fn roster_heading(&self, l: Locale, cx: &App) -> Div {
+        let count = self.player_count();
         let mut list = v_flex().flex_shrink_0().gap_1().child(
             h_flex()
                 .mb_1()
@@ -698,7 +695,7 @@ impl Detail {
                     .text_color(cx.theme().muted_foreground),
                 ),
         );
-        if rows.is_empty() && missing == 0 {
+        if count == 0 {
             let message = if self.query.is_some() {
                 l.tr(Msg::Loading)
             } else if self.error.is_some() {
@@ -709,14 +706,18 @@ impl Detail {
             return list.child(div().text_color(cx.theme().muted_foreground).child(message));
         }
         // Placeholder names are display-only and must not participate in slot checks.
-        if missing > 0 {
+        if self
+            .data
+            .as_ref()
+            .is_some_and(|data| data.players.is_empty())
+        {
             list = list.child(
                 div()
                     .text_color(cx.theme().muted_foreground)
                     .child(l.tr(Msg::PlayerNamesUnavailable)),
             );
         }
-        list = list.child(
+        list.child(
             h_flex()
                 .gap_2()
                 .px_2()
@@ -725,9 +726,12 @@ impl Detail {
                 .child(div().flex_1().child(l.tr(Msg::Player)))
                 .child(div().w_16().text_right().child(l.tr(Msg::Score)))
                 .child(div().w(rems(4.5)).text_right().child(l.tr(Msg::PlayTime))),
-        );
-        for i in 0..count {
-            let (name, score, duration) = if let Some(player) = rows.get(i) {
+        )
+    }
+
+    fn player_row(&self, i: usize, l: Locale, cx: &App) -> Div {
+        let (name, score, duration) =
+            if let Some(player) = self.data.as_ref().and_then(|data| data.players.get(i)) {
                 (
                     player.name.clone(),
                     player.score.to_string(),
@@ -744,7 +748,11 @@ impl Detail {
                     "—".into(),
                 )
             };
-            list = list.child(
+        div()
+            .px_4()
+            .pt_1()
+            .when(i + 1 == self.player_count(), |v| v.pb_4())
+            .child(
                 h_flex()
                     .gap_2()
                     .border_1()
@@ -769,23 +777,20 @@ impl Detail {
                             .text_color(cx.theme().muted_foreground)
                             .child(duration),
                     ),
-            );
-        }
-        list
+            )
     }
-}
 
-impl Render for Detail {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let l = self.session.read(cx).locale;
+    fn summary(&self, l: Locale, cx: &App) -> Div {
         let error = self
             .error
             .as_ref()
             .map(|err| l.error(err).to_owned())
             .or_else(|| self.row().and_then(|row| table::snapshot_error(row, l)));
-        let content = v_flex()
+        v_flex()
             .w_full()
-            .p_4()
+            .px_4()
+            .pt_4()
+            .when(self.player_count() == 0, |v| v.pb_4())
             .gap_5()
             .when_some(error, |view, message| {
                 view.child(
@@ -801,14 +806,41 @@ impl Render for Detail {
             .when_some(self.row(), |view, row| {
                 view.child(self.metadata(row, l, cx))
             })
-            .child(self.players(l, cx));
+            .child(self.roster_heading(l, cx))
+    }
+}
+
+impl Render for Detail {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let l = self.session.read(cx).locale;
+        // One scroll area for the variable-height summary and all player rows.
+        // Keep the scroll anchor across automatic refreshes and only lay out
+        // the visible part of a busy server's roster during the slide.
+        let rows = self.player_count() + 1;
+        let previous = self.scroll.item_count();
+        if rows != previous {
+            let keep = previous.min(rows);
+            self.scroll.splice(keep..previous, rows - keep);
+            self.scroll = self
+                .scroll
+                .clone()
+                .with_uniform_item_height(window.rem_size() * 2.375);
+        }
+        let detail = cx.entity();
+        let content = gpui_kit::list(self.scroll.clone(), move |ix, _, cx| {
+            let view = detail.read(cx);
+            if ix == 0 {
+                view.summary(l, cx)
+            } else {
+                view.player_row(ix - 1, l, cx)
+            }
+            .into_any_element()
+        })
+        .size_full();
         let body = v_flex();
         #[cfg(windows)]
         let body = body.font(crate::theme::ui_font(cx));
         body.size_full()
-            // The Kit sheet wraps its children in a scrollable column. Fill its
-            // viewport and scroll just the snapshot and player list.
-            .when(!self.windowed, |v| v.absolute().inset_0())
             .min_h_0()
             .bg(cx.theme().group_box)
             .text_color(cx.theme().foreground)
@@ -844,7 +876,7 @@ impl Render for Detail {
                     .flex_1()
                     .min_h_0()
                     .child(content)
-                    .overflow_y_scrollbar(),
+                    .vertical_scrollbar(&self.scroll),
             )
             .child(self.footer(cx))
     }
@@ -1066,7 +1098,7 @@ mod tests {
                     );
                 }
                 w.click("title-bar", cx);
-                assert!(w.has_active_sheet(cx));
+                assert!(panel_visible(w, cx));
                 if escape {
                     w.press("escape", cx);
                 }
@@ -1074,7 +1106,7 @@ mod tests {
             if !escape {
                 visual.simulate_click(point(px(150.), px(110.)), Default::default());
             }
-            frame(cx, handle, |w, cx| assert!(!w.has_active_sheet(cx)));
+            frame(cx, handle, |w, cx| assert!(!panel_visible(w, cx)));
         }
     }
 

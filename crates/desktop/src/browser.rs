@@ -155,10 +155,12 @@ impl Browser {
                 |this, _, ev: &PreferencesChanged, w, cx| this.on_settings(ev, w, cx),
             ),
             cx.subscribe(&session, |this, _, ev: &SnapshotChanged, cx| {
-                this.table.update(cx, |table, cx| {
-                    table.delegate_mut().replace(&ev.0);
-                    table.refresh(cx);
-                });
+                this.table
+                    .update(cx, |table, cx| match table.delegate_mut().replace(&ev.0) {
+                        table::SnapshotUpdate::Unchanged => {}
+                        table::SnapshotUpdate::Repaint => cx.notify(),
+                        table::SnapshotUpdate::Reorder => table.refresh(cx),
+                    });
             }),
         ];
         let mut this = Self {

@@ -10,12 +10,11 @@ use gpui_kit::{
     ParentElement, Pixels, SharedString, Stateful, StatefulInteractiveElement, Styled,
     TestSupportExt, Window,
     assets::IconName,
-    base::ElementExt,
+    base::{ElementExt, Progress, ProgressIndicator},
     component::{
         ActiveTheme, Disableable, Icon, SelectionKey, Sizable, WindowExt,
         button::{Button, ButtonVariants},
         h_flex,
-        progress::Progress,
         table::{Column, DataTable, TableDelegate, TableState},
         tooltip::Tooltip,
         v_flex,
@@ -48,18 +47,26 @@ pub(crate) trait ResponsiveTable: TableDelegate {
 // this boundary on table/child notifications, bounds changes and theme refresh.
 pub(crate) struct TableView<D: ResponsiveTable> {
     state: Entity<TableState<D>>,
+    #[cfg(test)]
+    pub(crate) renders: usize,
 }
 
 impl<D: ResponsiveTable> TableView<D> {
     pub(crate) fn new(state: &Entity<TableState<D>>) -> Self {
         Self {
             state: state.clone(),
+            #[cfg(test)]
+            renders: 0,
         }
     }
 }
 
 impl<D: ResponsiveTable> gpui_kit::Render for TableView<D> {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        {
+            self.renders += 1;
+        }
         let state = &self.state;
         let label = state.read(cx).delegate().caption();
         let rem = cx.theme().font_size;
@@ -309,6 +316,13 @@ pub(crate) fn address_cell(id: &str, address: &str, cx: &App) -> impl IntoElemen
         .child(truncated(format!("address-{id}"), address))
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SnapshotUpdate {
+    Unchanged,
+    Repaint,
+    Reorder,
+}
+
 pub(crate) struct Servers {
     rows: Vec<ServerSnapshot>,
     order: Vec<usize>,
@@ -337,10 +351,40 @@ impl Servers {
             self.order = self.sort.order(&self.rows, locale);
         }
     }
-    pub(crate) fn replace(&mut self, row: &ServerSnapshot) {
-        if let Some(item) = self.rows.iter_mut().find(|r| r.address == row.address) {
-            item.clone_from(row);
-            self.order = self.sort.order(&self.rows, self.locale);
+    pub(crate) fn replace(&mut self, row: &ServerSnapshot) -> SnapshotUpdate {
+        let Some(old) = self.rows.iter_mut().find(|r| r.address == row.address) else {
+            return SnapshotUpdate::Unchanged;
+        };
+        let mode_changed = primary_mode(Some(old), &[]) != primary_mode(Some(row), &[]);
+        let sort_changed = match self.sort.0.map(|(field, _)| field) {
+            Some(Field::Players) => old.players != row.players,
+            Some(Field::Ping) => old.ping_ms != row.ping_ms,
+            Some(Field::Name) => old.name != row.name,
+            Some(Field::Map) => old.map != row.map,
+            Some(Field::Mode) => mode_changed,
+            _ => false,
+        };
+        let visible_change = mode_changed
+            || old.name != row.name
+            || old.map != row.map
+            || old.players != row.players
+            || old.max_players != row.max_players
+            || old.ping_ms != row.ping_ms
+            || old.vac_secured != row.vac_secured
+            || old.last_query_error != row.last_query_error;
+        // Keep detail-only fields current even when the table can reuse its paint.
+        old.clone_from(row);
+        if sort_changed {
+            let order = self.sort.order(&self.rows, self.locale);
+            if self.order != order {
+                self.order = order;
+                return SnapshotUpdate::Reorder;
+            }
+        }
+        if visible_change {
+            SnapshotUpdate::Repaint
+        } else {
+            SnapshotUpdate::Unchanged
         }
     }
     pub(crate) fn set_rows(&mut self, rows: Vec<ServerSnapshot>) {
@@ -581,7 +625,7 @@ impl TableDelegate for Servers {
 // time, even when the underlying row came from a cached frame.
 fn cell_tooltip(text: SharedString) -> impl Fn(&mut Window, &mut App) -> gpui_kit::AnyView {
     move |window, cx| {
-        if window.has_active_sheet(cx) || window.has_active_dialog(cx) {
+        if crate::detail::panel_visible(window, cx) || window.has_active_dialog(cx) {
             return cx.new(|_| gpui_kit::EmptyView).into();
         }
         Tooltip::new(text.clone()).max_w_96().build(window, cx)
@@ -687,13 +731,22 @@ pub(crate) fn population(row: &ServerSnapshot, cx: &App) -> impl IntoElement {
                 ),
         )
         .child(
+            // Show the snapshot directly. Interpolating even one bar schedules
+            // a repaint of the virtual table on every tick.
             Progress::new(format!("population-{}", row.address))
-                .xsmall()
                 .w_12()
                 .h(rems(0.1875))
+                .rounded_full()
+                .bg(cx.theme().primary.opacity(0.2))
                 .accessibility_label(label)
-                .color(cx.theme().primary)
-                .value(percent),
+                .value(percent)
+                .child(
+                    ProgressIndicator::new()
+                        .h_full()
+                        .w(gpui_kit::relative(percent / 100.))
+                        .rounded_full()
+                        .bg(cx.theme().primary),
+                ),
         )
 }
 

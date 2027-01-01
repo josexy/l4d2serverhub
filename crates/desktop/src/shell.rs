@@ -20,7 +20,7 @@ use gpui_kit::{
     assets::IconName,
     base::Link,
     component::{
-        ActiveTheme as _, Icon, Selectable, Theme, ThemeMode, TitleBar, WindowExt as _,
+        ActiveTheme as _, Icon, Selectable, Theme, ThemeMode, TitleBar,
         button::{Button, ButtonVariants as _},
         h_flex,
         scroll::ScrollableElement as _,
@@ -438,18 +438,12 @@ impl Render for Shell {
                     .child(img(TITLE_ICON).size_4())
                     .child(NAME),
             );
-        // Kit 1.2 paints a full-window drag hitbox even above the sheet's
-        // margin. Keep the real caption buttons above it for Win32 hit testing.
         let view = v_flex()
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .text_sm()
-            .child(if window.has_active_sheet(cx) {
-                gpui_kit::deferred(div().flex_shrink_0().occlude().child(bar)).into_any_element()
-            } else {
-                bar.into_any_element()
-            });
+            .child(bar);
         #[cfg(windows)]
         let view = view.font(theme::ui_font(cx));
         #[cfg(all(windows, feature = "driver"))]

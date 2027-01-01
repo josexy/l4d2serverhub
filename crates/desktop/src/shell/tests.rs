@@ -9,7 +9,7 @@ use crate::{
     sandbox,
     test_support::{choose, click, fill, frame, until, view, view_with_data},
 };
-use gpui_kit::{Focusable, TestAppContext, test::TestWindowExt};
+use gpui_kit::{Focusable, TestAppContext, component::WindowExt as _, test::TestWindowExt};
 use hub_core::{database, history_store};
 
 fn navigate(cx: &mut TestAppContext, w: gpui_kit::AnyWindowHandle, id: &'static str) {
