@@ -131,11 +131,67 @@ async fn star_picker_can_create_and_select_a_group_before_saving(cx: &mut TestAp
         let library = &session.read(cx).library;
         let entry = &library.favorites[0];
         assert_eq!(library.groups[1].id, entry.group_id);
+        assert!(entry.custom_name.is_none());
         assert_eq!(entry.tags, ["coop"]);
         assert_eq!(
             entry.last_snapshot.as_ref().unwrap().mode_tags,
             ["coop", "gravity", "secure"]
         );
+    });
+}
+
+#[gpui_kit::test]
+async fn refresh_shows_the_latest_server_name_for_an_existing_favorite(cx: &mut TestAppContext) {
+    use gpui_kit::{px, size};
+    let (rt, handle, saved, session) =
+        view(cx, |s, w, cx| Saved::new(SavedList::Favorites, s, w, cx)).await;
+    let hub = cx.update(|cx| session.read(cx).hub.clone());
+    let current = sandbox::sample(6);
+    let mut old = current.clone();
+    old.name = "Old name".into();
+    // Older versions copied the server name into the custom name when starring.
+    let entry = rt
+        .block_on(favorites_store::add_favorite_with_snapshot(
+            hub.pool(),
+            FavoriteInput {
+                custom_name: Some(old.name.clone()),
+                notes: "Weekend".into(),
+                ..favorite_input(6)
+            },
+            Some(&old),
+        ))
+        .unwrap();
+    cx.update(|cx| session.update(cx, |s, cx| s.reload(handle, cx)));
+    until(&rt, cx, |cx| saved.read(cx).rows.len() == 1);
+    frame(cx, handle, |w, _| {
+        assert_eq!(
+            w.find(format!("saved-{}", entry.id)).label(),
+            Some(format!("{} · {}", old.name, old.address).as_str())
+        );
+    });
+    click(cx, handle, "refresh-saved");
+    until(&rt, cx, |cx| {
+        saved.read(cx).batch.is_none() && session.read(cx).reload.is_none()
+    });
+    cx.simulate_window_resize(handle, size(px(820.), px(540.)));
+    frame(cx, handle, |w, cx| {
+        let row = &saved.read(cx).rows[0];
+        assert_eq!(row.snapshot().unwrap().name, current.name);
+        assert_eq!(row.name(), current.name);
+        assert_eq!(row.target.fallback_name.as_ref(), Some(&current.name));
+        assert!(row.matches("城镇", Locale::Zh));
+        assert!(row.matches("old name", Locale::En));
+        let stored = &session.read(cx).library.favorites[0];
+        assert_eq!(stored.custom_name, entry.custom_name);
+        assert_eq!(stored.notes, entry.notes);
+        assert_eq!(
+            w.find(format!("saved-{}", entry.id)).label(),
+            Some(format!("{} · {} · {}", current.name, old.name, current.address).as_str())
+        );
+        let name = w.find(format!("name-{}", entry.id));
+        let notes = w.find(format!("notes-{}", entry.id));
+        assert!(name.visible() && notes.visible());
+        assert!(name.bounds().bottom() <= notes.bounds().top());
     });
 }
 
@@ -488,7 +544,13 @@ async fn detail_timer_preserves_open_deletion_and_direct_unstar(cx: &mut TestApp
         view(cx, |s, w, cx| Saved::new(SavedList::Favorites, s, w, cx)).await;
     let hub = cx.update(|cx| session.read(cx).hub.clone());
     let favorite = rt
-        .block_on(favorites_store::add_favorite(hub.pool(), favorite_input(1)))
+        .block_on(favorites_store::add_favorite(
+            hub.pool(),
+            FavoriteInput {
+                custom_name: Some("My favorite".into()),
+                ..favorite_input(1)
+            },
+        ))
         .unwrap();
     cx.update(|cx| session.update(cx, |s, cx| s.reload(handle, cx)));
     until(&rt, cx, |cx| saved.read(cx).rows.len() == 1);
@@ -514,6 +576,10 @@ async fn detail_timer_preserves_open_deletion_and_direct_unstar(cx: &mut TestApp
     });
     frame(cx, handle, |w, cx| {
         assert!(w.has_active_dialog(cx));
+        assert_eq!(
+            session.read(cx).library.favorites[0].custom_name,
+            favorite.custom_name
+        );
         assert_eq!(
             session.read(cx).library.favorites[0].updated_at,
             favorite.updated_at

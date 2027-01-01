@@ -525,7 +525,7 @@ async fn save(
             let input = FavoriteInput {
                 address,
                 group_id: group,
-                custom_name: target.fallback_name.clone(),
+                custom_name: None,
                 server_id: target.server_id.clone(),
                 notes: String::new(),
                 tags: target

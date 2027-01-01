@@ -39,9 +39,14 @@ impl From<&Favorite> for Row {
 
 impl<'a> From<&'a Row> for ServerRow<'a> {
     fn from(row: &'a Row) -> Self {
+        let name = row.name();
         Self {
             id: &row.id,
-            name: row.name(),
+            name,
+            custom_name: row
+                .custom_name
+                .as_deref()
+                .filter(|n| n.trim() != name.trim()),
             address: &row.target.address,
             snapshot: row.snapshot(),
             map: row.map(),
@@ -59,18 +64,14 @@ impl Row {
         self.target.fallback_snapshot.as_ref()
     }
     pub fn name(&self) -> &str {
-        self.custom_name
-            .as_deref()
-            .or_else(|| {
-                self.snapshot()
-                    .map(|s| s.name.as_str())
-                    .filter(|n| !n.is_empty())
-            })
+        self.snapshot()
+            .map(|s| s.name.as_str())
+            .filter(|n| !n.trim().is_empty())
             .or(self
                 .target
                 .fallback_name
                 .as_deref()
-                .filter(|n| !n.is_empty()))
+                .filter(|n| !n.trim().is_empty()))
             .unwrap_or(&self.target.address)
     }
     pub fn map(&self) -> &str {
@@ -88,6 +89,7 @@ impl Row {
         query.is_empty()
             || [
                 self.name(),
+                self.custom_name.as_deref().unwrap_or_default(),
                 &self.target.address,
                 self.map(),
                 &self.notes,
@@ -102,6 +104,9 @@ impl Row {
     }
     pub fn apply(&mut self, snapshot: &ServerSnapshot) {
         if snapshot.validate_for(&self.target.address).is_ok() {
+            if !snapshot.name.trim().is_empty() {
+                self.target.fallback_name = Some(snapshot.name.clone());
+            }
             self.target.server_id = snapshot
                 .server_id
                 .clone()

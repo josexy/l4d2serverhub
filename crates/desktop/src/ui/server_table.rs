@@ -265,7 +265,11 @@ impl<D: Rows> TableDelegate for Delegate<D> {
 
     fn row_label(&self, ix: usize, _: &App) -> Option<SharedString> {
         let row = self.source.record(ix);
-        Some(format!("{} · {}", row.name, row.address).into())
+        let label = match row.custom_name {
+            Some(alias) => format!("{} · {alias} · {}", row.name, row.address),
+            None => format!("{} · {}", row.name, row.address),
+        };
+        Some(label.into())
     }
 
     fn render_th(

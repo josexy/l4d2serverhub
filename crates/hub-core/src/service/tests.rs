@@ -1227,6 +1227,32 @@ async fn save_in_both_lists(hub: &Hub, row: &ServerSnapshot) -> BackupPayload {
 }
 
 #[tokio::test]
+async fn empty_http_names_keep_the_last_server_name_for_favorites_and_details() {
+    let (hub, listener) = saved_http_hub().await;
+    let row = sample_snapshot("127.0.0.1:27015", "Last known name");
+    let mut data = save_in_both_lists(&hub, &row).await;
+    data.favorites[0].custom_name = Some("Local alias".into());
+    let target = SavedServerSnapshotQueryTarget::from(&data.favorites[0]);
+    let server = async {
+        for _ in 0..2 {
+            let (stream, _) = accept_saved_request(&listener).await;
+            let page = http_page(&row.address, 1, 1).replace("Loopback", "  ");
+            respond(stream, 200, page).await;
+        }
+        let (stream, _) = accept_saved_request(&listener).await;
+        respond(stream, 200, http_detail(&row.address, "")).await;
+    };
+    let refresh = async {
+        let mut request = request_for_ports([row.port]);
+        request.targets[0] = target.clone();
+        let rows = hub.query_saved(request, None).await.unwrap();
+        assert_eq!(rows[0].name, row.name);
+        assert_eq!(hub.details(&target).await.unwrap().snapshot.name, row.name);
+    };
+    tokio::join!(server, refresh);
+}
+
+#[tokio::test]
 async fn saved_query_port_survives_http_detail_batch_and_a2s_switch() {
     use std::num::NonZeroU16;
     use tokio::net::UdpSocket;

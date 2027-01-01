@@ -573,7 +573,7 @@ fn detail_response_name(info: &crate::models::BasicInfo, fallback_name: Option<&
     let upstream_name = info.name.trim();
     let fallback_name = fallback_name.map(str::trim).filter(|name| !name.is_empty());
 
-    if !info.online
+    if (!info.online || upstream_name.is_empty())
         && let Some(name) = fallback_name
     {
         return name.to_string();

@@ -73,7 +73,13 @@ impl From<&Favorite> for Target {
         Self {
             address: row.address.clone(),
             server_id: row.server_id.clone(),
-            fallback_name: row.custom_name.clone(),
+            fallback_name: row
+                .last_snapshot
+                .as_ref()
+                .filter(|s| !s.name.trim().is_empty() && s.validate_for(&row.address).is_ok())
+                .map(|s| &s.name)
+                .or(row.custom_name.as_ref())
+                .cloned(),
             fallback_snapshot: row.last_snapshot.clone(),
         }
     }
@@ -235,6 +241,11 @@ impl Hub {
                     snapshot.query_port = snapshot
                         .query_port
                         .or_else(|| target.matching_snapshot().and_then(|s| s.query_port));
+                    if snapshot.name.trim().is_empty()
+                        && let Some(name) = target.fallback_name
+                    {
+                        snapshot.name = name;
+                    }
                     snapshot
                 }
                 None => {
