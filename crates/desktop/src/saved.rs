@@ -183,6 +183,15 @@ impl Saved {
             self.rebuild(true, cx);
         }
     }
+    fn apply_received(&self, rows: &mut [Row]) {
+        if let Some(batch) = &self.batch {
+            for row in rows {
+                if let Some(snapshot) = batch.received.get(&row.target.address) {
+                    row.apply(snapshot);
+                }
+            }
+        }
+    }
     fn rebuild(&mut self, reset: bool, cx: &mut Context<Self>) {
         let state = self.session.read(cx);
         let library = &state.library;
@@ -200,13 +209,7 @@ impl Saved {
         } else {
             rows::history(&library.history)
         };
-        if let Some(batch) = &self.batch {
-            for row in &mut rows {
-                if let Some(snapshot) = batch.received.get(&row.target.address) {
-                    row.apply(snapshot);
-                }
-            }
-        }
+        self.apply_received(&mut rows);
         rows.retain(|row| row.matches(&self.query, locale));
         let sort = self.table.source(cx).sort;
         if sort.field().is_some() {
@@ -229,6 +232,7 @@ impl Saved {
         self.table.update(cx, |g| {
             g.locale = locale;
             g.rows = self.rows[start..end].to_vec();
+            self.apply_received(&mut g.rows);
             if reset {
                 g.chosen.clear();
                 Update::Reset

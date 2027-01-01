@@ -222,6 +222,37 @@ async fn enter_creates_the_inline_group_without_also_saving_the_favorite(cx: &mu
 }
 
 #[gpui_kit::test]
+async fn enter_requires_a_nonblank_inline_group_but_the_save_button_keeps_the_selection(
+    cx: &mut TestAppContext,
+) {
+    let (rt, handle, _, session) =
+        view(cx, |s, w, cx| Saved::new(SavedList::Favorites, s, w, cx)).await;
+    frame(cx, handle, |w, cx| {
+        pick_group(&session, detail::target(sandbox::sample(1)), w, cx);
+    });
+    click(cx, handle, "new-group");
+    for name in ["", "   "] {
+        fill(cx, handle, "entry-name", name);
+        frame(cx, handle, |w, cx| w.press("enter", cx));
+        frame(cx, handle, |w, cx| {
+            assert!(w.has_active_dialog(cx));
+            let state = session.read(cx);
+            assert_eq!(
+                w.find("entry-error").label(),
+                Some(state.locale.tr(Msg::EnterGroupName))
+            );
+            assert_eq!(w.find("entry-name").value(), Some(name));
+            assert!(!state.editing);
+            assert!(state.library.favorites.is_empty());
+            assert_eq!(state.library.groups.len(), 1);
+        });
+    }
+    click(cx, handle, "save-entry");
+    until(&rt, cx, |cx| session.read(cx).library.favorites.len() == 1);
+    cx.update(|cx| assert_eq!(session.read(cx).library.favorites[0].group_id, "default"));
+}
+
+#[gpui_kit::test]
 async fn favorite_validation_stays_visible_above_actions_in_a_short_window(
     cx: &mut TestAppContext,
 ) {
@@ -335,6 +366,48 @@ async fn group_edit_duplicate_and_confirmed_removal_use_real_dialogs(cx: &mut Te
     click(cx, handle, "save-entry");
     until(&rt, cx, |cx| session.read(cx).library.favorites.is_empty());
     cx.update(|cx| assert_eq!(saved.read(cx).group, "default"));
+}
+
+#[gpui_kit::test]
+async fn paging_during_refresh_keeps_received_snapshots_on_both_pages(cx: &mut TestAppContext) {
+    let (rt, w, saved, session) =
+        view(cx, |s, w, cx| Saved::new(SavedList::Favorites, s, w, cx)).await;
+    let hub = cx.update(|cx| session.read(cx).hub.clone());
+    rt.block_on(async {
+        for ix in 0..51 {
+            favorites_store::add_favorite(hub.pool(), favorite_input(ix))
+                .await
+                .unwrap();
+        }
+    });
+    cx.update(|cx| session.update(cx, |s, cx| s.reload(w, cx)));
+    until(&rt, cx, |cx| saved.read(cx).rows.len() == 51);
+    click(cx, w, "refresh-saved");
+    // The single-thread runtime cannot run the final write until we drive it again.
+    until(&rt, cx, |cx| {
+        saved
+            .read(cx)
+            .batch
+            .as_ref()
+            .is_some_and(|batch| batch.received.len() == 51)
+    });
+    for (button, page) in [("next", 2), ("prev", 1)] {
+        click(cx, w, button);
+        cx.update(|cx| {
+            let view = saved.read(cx);
+            assert_eq!(view.page, page);
+            let batch = view.batch.as_ref().unwrap();
+            let rows = &view.table.source(cx).rows;
+            assert!(!rows.is_empty());
+            for row in rows {
+                let latest = &batch.received[&row.target.address];
+                assert_eq!(row.snapshot().unwrap().name, latest.name);
+            }
+        });
+    }
+    until(&rt, cx, |cx| {
+        saved.read(cx).batch.is_none() && session.read(cx).reload.is_none()
+    });
 }
 
 #[gpui_kit::test]

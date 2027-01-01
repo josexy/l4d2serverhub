@@ -218,16 +218,18 @@ impl Shell {
                         if this.page == page {
                             return;
                         }
-                        if this.page == Page::Settings {
-                            this.settings.update(cx, |s, cx| s.leave(w, cx));
-                        } else if page == Page::Settings {
-                            this.settings.update(cx, |s, cx| s.enter(w, cx));
+                        match this.page {
+                            Page::Favorites => this.favorites.update(cx, |s, _| s.leave()),
+                            Page::History => this.history.update(cx, |s, _| s.leave()),
+                            Page::Settings => this.settings.update(cx, |s, cx| s.leave(w, cx)),
+                            _ => {}
                         }
                         match page {
                             Page::Servers => cx.focus_view(&this.browser, w),
                             Page::Favorites => cx.focus_view(&this.favorites, w),
                             Page::History => cx.focus_view(&this.history, w),
-                            _ => {}
+                            Page::Settings => this.settings.update(cx, |s, cx| s.enter(w, cx)),
+                            Page::About => {}
                         }
                         this.page = page;
                         cx.notify();

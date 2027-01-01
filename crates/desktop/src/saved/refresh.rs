@@ -17,6 +17,7 @@ pub(super) struct Batch {
     addresses: Vec<String>,
     pub total: usize,
     pub received: HashMap<String, ServerSnapshot>,
+    confirm_cleanup: bool,
     _task: Task<()>,
 }
 
@@ -88,6 +89,13 @@ impl CleanupSummary {
 }
 
 impl Saved {
+    pub(crate) fn leave(&mut self) {
+        // Finish the refresh, but never open a delayed modal after navigation.
+        if let Some(batch) = &mut self.batch {
+            batch.confirm_cleanup = false;
+        }
+    }
+
     pub(super) fn cancel(&mut self, cx: &mut Context<Self>) {
         if self.batch.take().is_none() {
             return;
@@ -242,13 +250,14 @@ impl Saved {
                 if view.revision != revision || view.session.read(cx).generation != generation {
                     return;
                 }
-                view.batch.take();
+                let confirm_cleanup = view.batch.take().is_some_and(|batch| batch.confirm_cleanup);
                 view.table.update(cx, |grid| {
                     grid.pending.clear();
                     Update::Unchanged
                 });
                 let l = view.session.read(cx).locale;
                 match result {
+                    Ok(Some(_)) if !confirm_cleanup => {}
                     Ok(Some(summary)) if !summary.failed.is_empty() => {
                         let visible: HashSet<_> = view
                             .rows
@@ -302,6 +311,7 @@ impl Saved {
             addresses,
             total,
             received: HashMap::new(),
+            confirm_cleanup: clean,
             _task: task,
         });
         cx.notify();

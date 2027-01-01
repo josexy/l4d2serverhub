@@ -276,11 +276,7 @@ pub(super) fn open(
                 .close_button(!picker)
                 .child(editor.clone())
                 .on_ok(move |_, w, cx| {
-                    submit.update(cx, |e, cx| {
-                        let inline =
-                            e.creating_group && !e.group_name.read(cx).value().trim().is_empty();
-                        e.submit(inline, w, cx);
-                    });
+                    submit.update(cx, |e, cx| e.submit(e.creating_group, w, cx));
                     false
                 })
                 .footer(dialog::form_footer(

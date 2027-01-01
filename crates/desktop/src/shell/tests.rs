@@ -53,6 +53,58 @@ async fn public_shortcuts_work_on_startup_and_return_from_settings(cx: &mut Test
 }
 
 #[gpui_kit::test]
+async fn background_cleanup_never_takes_focus_from_server_search(cx: &mut TestAppContext) {
+    use crate::models::FavoriteInput;
+    let (rt, w, _, session) = view(cx, Shell::new).await;
+    let hub = cx.update(|cx| session.read(cx).hub.clone());
+    rt.block_on(async {
+        // One reachable server and one confirmed miss qualify for deletion review.
+        for ix in [1, 200] {
+            let row = sandbox::sample(ix);
+            history_store::add_history(hub.pool(), &row).await.unwrap();
+            hub_core::favorites_store::add_favorite(
+                hub.pool(),
+                FavoriteInput {
+                    address: row.address,
+                    server_id: None,
+                    group_id: "default".into(),
+                    notes: String::new(),
+                    tags: vec![],
+                },
+            )
+            .await
+            .unwrap();
+        }
+    });
+    cx.update(|cx| session.update(cx, |s, cx| s.reload(w, cx)));
+    until(&rt, cx, |cx| session.read(cx).library.favorites.len() == 2);
+    for page in ["favorites", "history"] {
+        navigate(cx, w, page);
+        click(cx, w, "clear-errors");
+        // Switch before the current-thread runtime delivers the query.
+        navigate(cx, w, "servers");
+        fill(cx, w, "search", page);
+        until(&rt, cx, |cx| {
+            let library = &session.read(cx).library;
+            if page == "favorites" {
+                library.group_counts("default").errors == 1
+            } else {
+                library.history_counts.errors == 1
+            }
+        });
+        frame(cx, w, |window, cx| {
+            assert!(!window.has_active_dialog(cx));
+            assert_eq!(window.find("search").focused(), Some(true));
+            window.press("enter", cx);
+            let state = session.read(cx);
+            assert!(!state.editing);
+            assert_eq!(state.library.history.len(), 2);
+            assert_eq!(state.library.favorites.len(), 2);
+        });
+    }
+}
+
+#[gpui_kit::test]
 async fn initial_search_focus_survives_loading_and_does_not_escape_a_dialog(
     cx: &mut TestAppContext,
 ) {
